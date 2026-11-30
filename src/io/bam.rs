@@ -66,15 +66,17 @@ pub fn ensure_trimmable(rec: &RecordBuf) -> anyhow::Result<()> {
 /// Opens a BAM reader over an already-open stream and returns the header and a
 /// `Send` owning raw-record iterator. The single-file dispatch hands over a
 /// stream whose sniffed first bytes are chained back in front, so a stdin BAM
-/// is read from its true start. Multithreaded BGZF when `workers > 1`.
+/// is read from its true start. BGZF blocks inflate on `workers` threads
+/// ahead of the caller, or inline when `workers` is 0.
 pub fn reader_from(
     inner: Box<dyn io::Read + Send>,
     workers: usize,
 ) -> anyhow::Result<(sam::Header, RawRecordIter)> {
     // The block reader issues a `read` per frame part (header, payload,
     // trailer); the buffer in front of the source coalesces them.
-    let inner = BufReader::with_capacity(INPUT_BUFFER_CAPACITY, inner);
-    if workers > 1 {
+    let inner =
+        BufReader::with_capacity(INPUT_BUFFER_CAPACITY, crate::io::bgzf::EofCheck::new(inner));
+    if workers > 0 {
         let mt = bgzf::io::MultithreadedReader::with_worker_count(
             crate::io::workers_nonzero(workers),
             inner,
@@ -138,6 +140,17 @@ pub fn writer(
     parallel: bool,
     level: u8,
 ) -> anyhow::Result<BamSink> {
+    writer_with_capacity(output, header, parallel, level, OUTPUT_BUFFER_CAPACITY)
+}
+
+/// `writer` with an output buffer of `capacity` bytes.
+pub(crate) fn writer_with_capacity(
+    output: Option<&Path>,
+    header: &sam::Header,
+    parallel: bool,
+    level: u8,
+    capacity: usize,
+) -> anyhow::Result<BamSink> {
     crate::io::bgzf::compression_level(level)?;
     let inner: Box<dyn Write + Send> = match output {
         Some(p) => {
@@ -145,7 +158,7 @@ pub fn writer(
         },
         None => Box::new(io::stdout()),
     };
-    let inner = BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, inner);
+    let inner = BufWriter::with_capacity(capacity, inner);
     let mut w = bam::io::Writer::from(crate::io::bgzf::Writer::new(inner, level));
     w.write_header(header)?;
     if !parallel {

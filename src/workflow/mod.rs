@@ -82,7 +82,7 @@ pub(crate) struct BatchPolicy {
 /// FASTQ batches: owned records rendered into a shared batch buffer.
 pub(crate) const FASTQ_BATCH: BatchPolicy = BatchPolicy {
     target_weight: 2 * 1024 * 1024,
-    max_items: 128,
+    max_items: 1024,
     queue_per_worker: 2,
 };
 
@@ -144,9 +144,46 @@ impl<W: BatchSink + ?Sized> BatchSink for &mut W {}
 
 impl BatchSink for crate::io::fastq::FastqOut {}
 
+/// Emptied byte buffers kept for their capacity: the writer returns each
+/// buffer it has written, and the render workers take them for the next
+/// batches. At most `cap` buffers are kept.
+pub(crate) struct BufferPool {
+    bufs: Mutex<Vec<Vec<u8>>>,
+    cap: usize,
+}
+
+impl BufferPool {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            bufs: Mutex::new(Vec::with_capacity(cap)),
+            cap,
+        }
+    }
+
+    /// A kept buffer, or a new one when none is kept.
+    pub(crate) fn take(&self) -> Vec<u8> {
+        self.bufs
+            .lock()
+            .ok()
+            .and_then(|mut bufs| bufs.pop())
+            .unwrap_or_default()
+    }
+
+    /// Empties `buf` and keeps it unless the pool is full.
+    pub(crate) fn put(&self, mut buf: Vec<u8>) {
+        buf.clear();
+        if let Ok(mut bufs) = self.bufs.lock()
+            && bufs.len() < self.cap
+        {
+            bufs.push(buf);
+        }
+    }
+}
+
 /// Renders directly into per-key batch buffers and compresses block output on
 /// the pool. `level` is the BGZF level of sinks that take compressed blocks
-/// (`FastqOut::Blocks`), `None` for sinks that take the rendered bytes.
+/// (`FastqOut::Blocks`), `None` for sinks that take the rendered bytes. The
+/// rendered and compressed buffers return to two pools after each write.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_bytes_parallel<R, W, Weight, Render>(
     records: impl Iterator<Item = anyhow::Result<R>> + Send,
@@ -164,7 +201,11 @@ where
     Weight: Fn(&R) -> usize + Sync,
     Render: Fn(R, &Config, &mut Parts<u8>) -> anyhow::Result<()> + Sync,
 {
-    run_parallel(
+    // Every buffer in flight is rendering, queued or being written.
+    let cap = render_pool_size(cfg) * (policy.queue_per_worker + 1) + 2;
+    let rendered = BufferPool::new(cap);
+    let blocks = BufferPool::new(cap);
+    run_parallel_reusing(
         records,
         policy,
         weight,
@@ -172,11 +213,21 @@ where
         writers,
         render,
         |bytes: Vec<u8>| match level {
-            Some(level) => crate::io::fastq::encode_blocks(level, &bytes),
+            Some(level) => {
+                let mut out = blocks.take();
+                crate::io::bgzf::encode(level, &bytes, &mut out)?;
+                rendered.put(bytes);
+                Ok(out)
+            },
             None => Ok(bytes),
         },
         |writer, _key, bytes: &Vec<u8>| writer.write_all(bytes),
         counters,
+        || rendered.take(),
+        |bytes| match level {
+            Some(_) => blocks.put(bytes),
+            None => rendered.put(bytes),
+        },
     )
 }
 
@@ -322,6 +373,50 @@ where
     Pack: Fn(Vec<T>) -> std::io::Result<P> + Sync,
     WriteOne: Fn(&mut S, KeyId, &P) -> std::io::Result<()> + Send,
 {
+    run_parallel_reusing(
+        records,
+        policy,
+        weight,
+        cfg,
+        sinks,
+        render,
+        pack,
+        write_one,
+        counters,
+        Vec::new,
+        drop,
+    )
+}
+
+/// `run_parallel` with buffer reuse: each batch renders its key 0 part into
+/// a buffer from `fresh`, and the writer hands every packed part it has
+/// written to `recycle`.
+#[allow(clippy::too_many_arguments)]
+fn run_parallel_reusing<R, T, P, S, Weight, Render, Pack, WriteOne, Fresh, Recycle>(
+    records: impl Iterator<Item = anyhow::Result<R>> + Send,
+    policy: BatchPolicy,
+    weight: Weight,
+    cfg: &Config,
+    sinks: &mut KeyedSinks<S>,
+    render: Render,
+    pack: Pack,
+    write_one: WriteOne,
+    counters: &Counters,
+    fresh: Fresh,
+    recycle: Recycle,
+) -> anyhow::Result<Stats>
+where
+    R: Send,
+    T: Send,
+    P: Send,
+    S: Send,
+    Weight: Fn(&R) -> usize + Sync,
+    Render: Fn(R, &Config, &mut Parts<T>) -> anyhow::Result<()> + Sync,
+    Pack: Fn(Vec<T>) -> std::io::Result<P> + Sync,
+    WriteOne: Fn(&mut S, KeyId, &P) -> std::io::Result<()> + Send,
+    Fresh: Fn() -> Vec<T> + Sync,
+    Recycle: Fn(P) + Send,
+{
     let render_workers = render_pool_size(cfg);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(render_workers)
@@ -352,16 +447,17 @@ where
             let mut next = 0usize;
             let mut pending: BTreeMap<usize, Vec<(KeyId, P)>> = BTreeMap::new();
             let mut errored = false;
-            let mut write_batch = |batch: &[(KeyId, P)]| -> bool {
+            let mut write_batch = |batch: Vec<(KeyId, P)>| -> bool {
                 for (key, part) in batch {
                     let written = sinks
-                        .get(*key)
-                        .and_then(|sink| Ok(write_one(sink, *key, part)?));
+                        .get(key)
+                        .and_then(|sink| Ok(write_one(sink, key, &part)?));
                     if let Err(e) = written {
                         write_err.record(e, aborted_ref);
                         window_ref.release();
                         return false;
                     }
+                    recycle(part);
                 }
                 true
             };
@@ -373,7 +469,7 @@ where
                     pending.insert(idx, batch);
                     let written = next;
                     while let Some(batch) = pending.remove(&next) {
-                        if !write_batch(&batch) {
+                        if !write_batch(batch) {
                             errored = true;
                             break;
                         }
@@ -382,7 +478,7 @@ where
                     if next > written {
                         window_ref.advance(next);
                     }
-                } else if !write_batch(&batch) {
+                } else if !write_batch(batch) {
                     errored = true;
                 }
             }
@@ -403,7 +499,7 @@ where
                 Some((handed_out - 1, batch))
             });
             let render_batch = |(idx, batch): (usize, Vec<anyhow::Result<R>>)| {
-                let mut out = Parts::default();
+                let mut out = Parts::with_first(fresh());
                 let mut input_reads = 0u64;
                 let mut input_bases = 0u64;
                 for rec in batch {

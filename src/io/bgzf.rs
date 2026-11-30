@@ -2,7 +2,7 @@
 //! blocks, the block framing, and a streaming writer for sequential output.
 
 use std::cell::RefCell;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use libdeflater::{CompressionLvl, Compressor, Crc};
 
@@ -152,11 +152,225 @@ impl<W: Write> Write for Writer<W> {
     }
 }
 
+/// Blocks per compression task of a `ParallelWriter`.
+const BLOCKS_PER_TASK: usize = 4;
+
+/// The compressed blocks of one staged chunk, one entry per task, in order.
+type Compressed = Vec<io::Result<Vec<u8>>>;
+
+/// A BGZF writer that compresses on a pool of its own threads, each reusing
+/// its compressor across blocks. Written bytes are staged until they fill
+/// `BLOCKS_PER_TASK` blocks per thread; the staged chunk then compresses in
+/// parallel while the next chunk is staged, and the blocks are written in
+/// order. At most one chunk compresses at a time.
+pub(crate) struct ParallelWriter<W: Write> {
+    inner: W,
+    staged: Vec<u8>,
+    chunk: usize,
+    level: u8,
+    pool: rayon::ThreadPool,
+    in_flight: Option<std::sync::mpsc::Receiver<(Vec<u8>, Compressed)>>,
+}
+
+impl<W: Write> ParallelWriter<W> {
+    /// A writer over `inner` at `level` with `threads` compressing threads.
+    pub(crate) fn new(inner: W, level: u8, threads: usize) -> anyhow::Result<Self> {
+        compression_level(level)?;
+        let threads = threads.max(1);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("bgzf-{i}"))
+            .build()?;
+        let chunk = threads * BLOCKS_PER_TASK * BLOCK_PAYLOAD;
+        Ok(Self {
+            inner,
+            staged: Vec::with_capacity(chunk),
+            chunk,
+            level,
+            pool,
+            in_flight: None,
+        })
+    }
+
+    /// Waits for the chunk in flight, writes its blocks in order and keeps
+    /// its buffer for staging.
+    fn write_in_flight(&mut self) -> io::Result<()> {
+        let Some(rx) = self.in_flight.take() else {
+            return Ok(());
+        };
+        let (mut spare, tasks) = rx
+            .recv()
+            .map_err(|_| io::Error::other("a BGZF compression task stopped"))?;
+        for blocks in tasks {
+            self.inner.write_all(&blocks?)?;
+        }
+        if self.staged.is_empty() && spare.capacity() > self.staged.capacity() {
+            spare.clear();
+            self.staged = spare;
+        }
+        Ok(())
+    }
+
+    /// Writes the chunk in flight, then starts compressing the staged bytes.
+    fn send_staged(&mut self) -> io::Result<()> {
+        use rayon::prelude::*;
+        self.write_in_flight()?;
+        if self.staged.is_empty() {
+            return Ok(());
+        }
+        let staged = std::mem::replace(&mut self.staged, Vec::with_capacity(self.chunk));
+        let level = self.level;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.pool.spawn(move || {
+            let tasks: Compressed = staged
+                .par_chunks(BLOCKS_PER_TASK * BLOCK_PAYLOAD)
+                .map(|task| {
+                    let mut out = Vec::new();
+                    encode(level, task, &mut out).map(|()| out)
+                })
+                .collect();
+            let _ = tx.send((staged, tasks));
+        });
+        self.in_flight = Some(rx);
+        Ok(())
+    }
+
+    /// Writes the remaining blocks and the EOF block, flushes, and returns
+    /// the destination.
+    pub(crate) fn finish(mut self) -> io::Result<W> {
+        self.send_staged()?;
+        self.write_in_flight()?;
+        self.inner.write_all(&EOF_BLOCK)?;
+        self.inner.flush()?;
+        Ok(self.inner)
+    }
+}
+
+impl<W: Write> Write for ParallelWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.staged.extend_from_slice(buf);
+        if self.staged.len() >= self.chunk {
+            self.send_staged()?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.send_staged()?;
+        self.write_in_flight()?;
+        self.inner.flush()
+    }
+}
+
+/// Passes a BGZF stream through and, at its end, checks that the last 28
+/// bytes are the EOF block. A stream cut at a block boundary decodes without
+/// error, so a missing EOF block is reported once with a warning, as samtools
+/// reports it.
+pub(crate) struct EofCheck<R> {
+    inner: R,
+    tail: [u8; 28],
+    filled: usize,
+    checked: bool,
+}
+
+impl<R> EofCheck<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        EofCheck {
+            inner,
+            tail: [0; 28],
+            filled: 0,
+            checked: false,
+        }
+    }
+
+    /// Whether a non-empty stream ended without the EOF block; `false` until
+    /// the end is read.
+    fn missing_eof(&self) -> bool {
+        self.checked && self.filled > 0 && self.tail != EOF_BLOCK
+    }
+
+    /// Keeps the last 28 bytes seen.
+    fn push(&mut self, bytes: &[u8]) {
+        let n = self.tail.len();
+        if bytes.len() >= n {
+            self.tail.copy_from_slice(&bytes[bytes.len() - n..]);
+        } else {
+            self.tail.copy_within(bytes.len().., 0);
+            self.tail[n - bytes.len()..].copy_from_slice(bytes);
+        }
+        self.filled = (self.filled + bytes.len()).min(n);
+    }
+}
+
+impl<R: Read> Read for EofCheck<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.push(&buf[..n]);
+        } else if !buf.is_empty() && !self.checked {
+            self.checked = true;
+            if self.missing_eof() {
+                tracing::warn!(
+                    "The BGZF input ends without its end-of-file block; the file may be \
+                     truncated, and any reads after the cut are missing"
+                );
+            }
+        }
+        Ok(n)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
-
     use super::*;
+
+    /// Reads `bytes` through an `EofCheck` in `chunk`-sized reads and reports
+    /// whether the marker was missing.
+    fn missing_eof(bytes: &[u8], chunk: usize) -> bool {
+        let mut check = EofCheck::new(bytes);
+        let mut buf = vec![0; chunk];
+        while check.read(&mut buf).unwrap() > 0 {}
+        check.missing_eof()
+    }
+
+    #[test]
+    fn parallel_writer_roundtrips_and_ends_with_the_eof_block() {
+        let data = sample(9 * BLOCK_PAYLOAD + 17);
+        let mut w = ParallelWriter::new(Vec::new(), 4, 2).unwrap();
+        for piece in data.chunks(10_000) {
+            w.write_all(piece).unwrap();
+        }
+        let out = w.finish().unwrap();
+        assert!(out.ends_with(&EOF_BLOCK));
+        assert_eq!(inflate(&out), data);
+        let empty = ParallelWriter::new(Vec::new(), 4, 2)
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(empty, EOF_BLOCK);
+    }
+
+    #[test]
+    fn eof_check_flags_a_stream_cut_before_the_eof_block() {
+        let mut whole = Vec::new();
+        encode(4, &sample(3 * BLOCK_PAYLOAD), &mut whole).unwrap();
+        let cut = whole.len();
+        whole.extend_from_slice(&EOF_BLOCK);
+        for chunk in [1, 7, 28, 4096, 1 << 20] {
+            assert!(
+                !missing_eof(&whole, chunk),
+                "complete stream, chunk {chunk}"
+            );
+            assert!(
+                missing_eof(&whole[..cut], chunk),
+                "cut stream, chunk {chunk}"
+            );
+        }
+        assert!(
+            !missing_eof(&[], 64),
+            "an empty stream has no blocks to lose"
+        );
+    }
 
     fn inflate(bgzf: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();

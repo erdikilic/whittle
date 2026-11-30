@@ -25,6 +25,15 @@ impl<T> Default for Parts<T> {
 }
 
 impl<T> Parts<T> {
+    /// Parts whose key 0 part renders into `first`, an empty buffer kept
+    /// for its capacity.
+    pub(crate) fn with_first(first: Vec<T>) -> Self {
+        Self {
+            first,
+            rest: Vec::new(),
+        }
+    }
+
     /// Returns the part for `key`, creating it empty on first use.
     pub(crate) fn part(&mut self, key: KeyId) -> &mut Vec<T> {
         let Some(idx) = (key as usize).checked_sub(1) else {

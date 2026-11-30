@@ -401,7 +401,8 @@ impl Config {
 /// block whenever the pool is behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThreadBudget {
-    /// Workers for input decoding.
+    /// Threads that decode the input ahead of the render pool; 0 when the
+    /// input decodes inline, on the pool or in a sequential run.
     pub decode: usize,
     /// Workers for the render pool.
     pub render: usize,
@@ -432,9 +433,8 @@ pub fn thread_budget(total: usize, decode: Decode) -> ThreadBudget {
         Decode::Stream => 1,
         Decode::Blocks => (total / 4).max(1),
     };
-    // Decoding on the pool or in a sequential run counts as one decoder.
     ThreadBudget {
-        decode: taken.max(1),
+        decode: taken,
         render: total - taken,
     }
 }
@@ -489,9 +489,9 @@ mod tests {
         assert_eq!(thread_budget(2, Decode::Blocks), budget(1, 1));
         assert_eq!(thread_budget(8, Decode::Stream), budget(1, 7));
         assert_eq!(thread_budget(2, Decode::Stream), budget(1, 1));
-        assert_eq!(thread_budget(8, Decode::Inline), budget(1, 8));
+        assert_eq!(thread_budget(8, Decode::Inline), budget(0, 8));
         for decode in [Decode::Inline, Decode::Stream, Decode::Blocks] {
-            assert_eq!(thread_budget(1, decode), budget(1, 1));
+            assert_eq!(thread_budget(1, decode), budget(0, 1));
         }
     }
 

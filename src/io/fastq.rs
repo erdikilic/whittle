@@ -181,15 +181,16 @@ impl Read for InflateThread {
 }
 
 /// Returns the decoded byte stream of a BGZF FASTQ source, inflating blocks
-/// in parallel across `workers` threads when `workers > 1`.
+/// on `workers` threads ahead of the parser, or inline when `workers` is 0.
 pub(crate) fn bgzf_byte_stream(
     inner: Box<dyn Read + Send>,
     workers: usize,
 ) -> Box<dyn Read + Send> {
     // The block reader issues a `read` per frame part (header, payload,
     // trailer); the buffer in front of the source coalesces them.
-    let inner = BufReader::with_capacity(INPUT_BUFFER_CAPACITY, inner);
-    if workers > 1 {
+    let inner =
+        BufReader::with_capacity(INPUT_BUFFER_CAPACITY, crate::io::bgzf::EofCheck::new(inner));
+    if workers > 0 {
         Box::new(noodles_bgzf::io::MultithreadedReader::with_worker_count(
             crate::io::workers_nonzero(workers),
             inner,
@@ -220,8 +221,64 @@ pub(crate) fn read_id(head: &[u8]) -> &[u8] {
         .map_or(head, |end| &head[..end])
 }
 
+/// Ends a stream whose last line has no line terminator with the stream's
+/// own terminator, `\r\n` after a CRLF line and `\n` otherwise, so the last
+/// record reads as the others do: seq_io compares the sequence and quality
+/// lines with their terminators.
+pub(crate) struct FinalNewline<R> {
+    inner: R,
+    /// The last byte read, and whether the last `\n` read ended a CRLF line.
+    last: Option<u8>,
+    crlf: bool,
+    /// The terminator still to emit once the input has ended.
+    pending: &'static [u8],
+    done: bool,
+}
+
+impl<R> FinalNewline<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        FinalNewline {
+            inner,
+            last: None,
+            crlf: false,
+            pending: &[],
+            done: false,
+        }
+    }
+}
+
+impl<R: Read> Read for FinalNewline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if !self.done {
+            let n = self.inner.read(buf)?;
+            if n > 0 {
+                if let Some(at) = buf[..n].iter().rposition(|&b| b == b'\n') {
+                    let before = if at > 0 { Some(buf[at - 1]) } else { self.last };
+                    self.crlf = before == Some(b'\r');
+                }
+                self.last = Some(buf[n - 1]);
+                return Ok(n);
+            }
+            self.done = true;
+            self.pending = match self.last {
+                Some(b'\n') | None => &[],
+                Some(b'\r') => b"\n",
+                Some(_) if self.crlf => b"\r\n",
+                Some(_) => b"\n",
+            };
+        }
+        let n = self.pending.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.pending[..n]);
+        self.pending = &self.pending[n..];
+        Ok(n)
+    }
+}
+
 struct RecordIter<R: Read> {
-    reader: Reader<R>,
+    reader: Reader<FinalNewline<R>>,
     /// Records yielded so far.
     count: u64,
     /// Id of the last record yielded (`read_id`), kept for error context.
@@ -231,7 +288,7 @@ struct RecordIter<R: Read> {
 impl<R: Read> RecordIter<R> {
     fn new(inner: R) -> Self {
         RecordIter {
-            reader: Reader::new(inner),
+            reader: Reader::new(FinalNewline::new(inner)),
             count: 0,
             last_id: Vec::new(),
         }
@@ -697,7 +754,7 @@ pub fn push_mods_aux(
 /// Capacity of the buffer in front of the output file or stdout. Plain output
 /// is written record by record and the compressed encoders emit one write per
 /// block; the buffer coalesces either into one `write` syscall per megabyte.
-const OUTPUT_BUFFER_CAPACITY: usize = 1 << 20;
+pub(crate) const OUTPUT_BUFFER_CAPACITY: usize = 1 << 20;
 
 /// The buffered destination of a FASTQ writer.
 type BufferedOutput = BufWriter<Box<dyn Write + Send>>;
@@ -754,15 +811,6 @@ impl FastqOut {
     }
 }
 
-/// Compresses `data` into BGZF blocks at `level`: the bytes of a BGZF stream
-/// fragment with complete blocks and no EOF block, which a `FastqOut::Blocks`
-/// writes through.
-pub(crate) fn encode_blocks(level: u8, data: &[u8]) -> io::Result<Vec<u8>> {
-    let mut blocks = Vec::new();
-    crate::io::bgzf::encode(level, data, &mut blocks)?;
-    Ok(blocks)
-}
-
 /// Builds a FASTQ output writer over `path`, or stdout when `None`: for
 /// `FastqGz` and `FastqBgzf`, a BGZF writer at `level` compressing in the
 /// writing thread, or a `Blocks` sink when `parallel`; a plain buffered
@@ -773,13 +821,24 @@ pub(crate) fn writer_to(
     level: u8,
     parallel: bool,
 ) -> anyhow::Result<FastqOut> {
+    writer_with_capacity(path, out_fmt, level, parallel, OUTPUT_BUFFER_CAPACITY)
+}
+
+/// `writer_to` with an output buffer of `capacity` bytes.
+pub(crate) fn writer_with_capacity(
+    path: Option<&std::path::Path>,
+    out_fmt: crate::io::Format,
+    level: u8,
+    parallel: bool,
+    capacity: usize,
+) -> anyhow::Result<FastqOut> {
     let inner: Box<dyn Write + Send> = match path {
         Some(p) => {
             Box::new(File::create(p).with_context(|| format!("creating output {}", p.display()))?)
         },
         None => Box::new(io::stdout()),
     };
-    let base = BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, inner);
+    let base = BufWriter::with_capacity(capacity, inner);
     match out_fmt {
         crate::io::Format::FastqGz | crate::io::Format::FastqBgzf => {
             crate::io::bgzf::compression_level(level)?;
@@ -1067,6 +1126,19 @@ mod tests {
         assert_eq!(text, "@r1\nACGT\n+\nIIII\n");
     }
 
+    /// A CRLF file whose last line has no terminator reads its last record
+    /// as the others.
+    #[test]
+    fn crlf_input_without_a_final_newline_reads_every_record() {
+        let fq = b"@r1\r\nACGT\r\n+\r\nIIII\r\n@r2\r\nACGTA\r\n+\r\nIIIII".to_vec();
+        let records: Vec<_> = reader_from(Box::new(io::Cursor::new(fq)), false, false)
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].seq, b"ACGTA");
+        assert_eq!(records[1].qual, vec![40; 5]);
+    }
+
     #[test]
     fn bgzf_reader_roundtrips_fastq() {
         let fq = b"@r1\nACGT\n+\nIIII\n@r2 x\nTT\n+\n!!\n";
@@ -1074,13 +1146,17 @@ mod tests {
         writer.write_all(fq).unwrap();
         let compressed = writer.finish().unwrap();
 
-        let records: Vec<_> = reader_from_bgzf(Box::new(io::Cursor::new(compressed)), 1)
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0].name, b"r1");
-        assert_eq!(records[0].seq, b"ACGT");
-        assert_eq!(records[1].name, b"r2 x");
+        // 0 inflates inline, 1 on a thread ahead of the parser.
+        for workers in [0, 1] {
+            let records: Vec<_> =
+                reader_from_bgzf(Box::new(io::Cursor::new(compressed.clone())), workers)
+                    .map(Result::unwrap)
+                    .collect();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].name, b"r1");
+            assert_eq!(records[0].seq, b"ACGT");
+            assert_eq!(records[1].name, b"r2 x");
+        }
     }
 
     use noodles_sam::alignment::record_buf::data::field::Value;

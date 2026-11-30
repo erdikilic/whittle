@@ -80,6 +80,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once the stream shows no header tags, as for `--remove-tag`.
 
 ### Changed
+- BGZF input (BAM and `.bgz` FASTQ) at `-t 2` to `-t 7` inflates on its
+  decode thread ahead of the parser. The startup banner lists no decode
+  threads for uncompressed input.
+- Parallel runs reuse their batch buffers, rendered and compressed, instead
+  of allocating them per batch.
+- Each file of an output template under `--targets` buffers 128 KiB instead
+  of 1 MiB, so a panel of hundreds of barcodes holds tens of megabytes of
+  output buffers.
+- A compressed `--rejected-output` of a parallel run compresses on its own
+  threads, half the run's workers, so heavy rejection no longer limits the
+  run to one compressing thread.
 - Primer junction searches skip the opening strand when no closing hit can
   form a junction and otherwise search only the suffix that can hold a
   partner, including the context needed to preserve overlapping matches.
@@ -129,10 +140,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `obs::ProgressHandle::is_bar` are removed.
 
 ### Fixed
+- A CRLF FASTQ file whose last line has no line terminator reads its last
+  record instead of failing with unequal sequence and quality lengths.
+- FASTQ parse errors of a single input file name the file.
 - Adapter discovery divides a path at native barcodes read at both ends of
   their molecules, so the adapter in front of them and each barcode are
   kept as layers of their own. A sample of two barcodes no longer loses its
   ligation adapter from the discovered set.
+- A BGZF input that ends without its EOF block is reported with a warning,
+  since reads after a cut at a block boundary are otherwise lost silently.
 - An integer `qs` classifies a record as PacBio only together with `qe`, so
   ONT reads with an integer mean quality `qs` keep dorado's subread tags
   (`pi`, `rn`, `me`, `er`) on a split and a `qs` of their kept bases.

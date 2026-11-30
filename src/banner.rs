@@ -43,11 +43,15 @@ pub(crate) fn output_banner_line(
 
 /// The startup banner's `Threads: ...` line: the resolved worker count, then
 /// the pool that trims and compresses and the decode workers ahead of it, as
-/// `Threads: 8 (trim and compress 6, decode 2)`. `threads <= 1` prints
+/// `Threads: 8 (trim and compress 6, decode 2)`, or `Threads: 8 (trim and
+/// compress 8)` when the input decodes on the pool. `threads <= 1` prints
 /// `Threads: 1 (sequential)`.
 pub(crate) fn threads_banner_line(threads: usize, b: config::ThreadBudget) -> String {
     if threads <= 1 {
         return "Threads: 1 (sequential)".to_string();
+    }
+    if b.decode == 0 {
+        return format!("Threads: {threads} (trim and compress {})", b.render);
     }
     format!(
         "Threads: {threads} (trim and compress {}, decode {})",
@@ -313,6 +317,11 @@ mod tests {
         assert_eq!(
             threads_banner_line(8, b),
             "Threads: 8 (trim and compress 6, decode 2)"
+        );
+        let b = config::thread_budget(8, config::Decode::Inline);
+        assert_eq!(
+            threads_banner_line(8, b),
+            "Threads: 8 (trim and compress 8)"
         );
         // A single-threaded run collapses to a plain `sequential` label.
         let b = config::thread_budget(1, config::Decode::Blocks);

@@ -460,8 +460,8 @@ impl Session {
                 };
                 io::bam::merge_trim_mode(&mut out_header, cfg.trim_classes);
                 let header = out_header.clone();
-                let mut sinks = output_sinks(cfg, protected, move |path| {
-                    io::bam::writer(path, &header, parallel, level)
+                let mut sinks = output_sinks(cfg, protected, move |path, capacity| {
+                    io::bam::writer_with_capacity(path, &header, parallel, level, capacity)
                 })?;
                 let stats = workflow::run_raw_bam(
                     &out_header,
@@ -496,8 +496,8 @@ impl Session {
                 else {
                     return Ok(());
                 };
-                let mut writers = output_sinks(cfg, protected, move |path| {
-                    io::fastq::writer_to(path, out_fmt, level, parallel)
+                let mut writers = output_sinks(cfg, protected, move |path, capacity| {
+                    io::fastq::writer_with_capacity(path, out_fmt, level, parallel, capacity)
                 })?;
                 let stats = workflow::run_bam_to_fastq(
                     &header,
@@ -536,11 +536,13 @@ impl Session {
                 if let (true, Source::Stream(src)) = (paraseq, &mut source) {
                     let src = std::mem::replace(src, Box::new(std::io::empty()));
                     cfg.render_workers = self.budget.render;
-                    let stream = if in_fmt == Format::FastqBgzf {
-                        io::fastq::bgzf_byte_stream(src, self.budget.decode)
-                    } else {
-                        io::fastq::byte_stream(src, in_fmt == Format::FastqGz, true)
-                    };
+                    let stream: Box<dyn Read + Send> = Box::new(io::fastq::FinalNewline::new(
+                        if in_fmt == Format::FastqBgzf {
+                            io::fastq::bgzf_byte_stream(src, self.budget.decode)
+                        } else {
+                            io::fastq::byte_stream(src, in_fmt == Format::FastqGz, true)
+                        },
+                    ));
                     let mut writer =
                         io::fastq::writer_to(cfg.io.output.as_deref(), out_fmt, level, true)?;
                     let stats = workflow::run_fastq_paraseq(
@@ -562,7 +564,8 @@ impl Session {
                     }
                     return self.finish(obs, &stats, cfg);
                 }
-                let records = self.fastq_reader(source, in_fmt, cfg.threads > 1);
+                let records =
+                    self.fastq_reader(source, in_fmt, cfg.threads > 1, cfg.io.input.as_deref());
                 let records = self.tag_filtered_fastq(cfg, records);
                 let Some(records) = settle(
                     records,
@@ -583,8 +586,8 @@ impl Session {
                 else {
                     return Ok(());
                 };
-                let mut writers = output_sinks(cfg, protected, move |path| {
-                    io::fastq::writer_to(path, out_fmt, level, parallel)
+                let mut writers = output_sinks(cfg, protected, move |path, capacity| {
+                    io::fastq::writer_with_capacity(path, out_fmt, level, parallel, capacity)
                 })?;
                 let stats = workflow::run_fastq(
                     records,
@@ -766,13 +769,26 @@ impl Session {
         source: Source,
         in_fmt: Format,
         threaded: bool,
+        input: Option<&Path>,
     ) -> Box<dyn Iterator<Item = anyhow::Result<record::ReadRecord>> + Send> {
         match source {
-            Source::Stream(src) => match in_fmt {
-                Format::Fastq => io::fastq::reader_from(src, false, false),
-                Format::FastqGz => io::fastq::reader_from(src, true, threaded),
-                Format::FastqBgzf => io::fastq::reader_from_bgzf(src, self.budget.decode),
-                Format::Bam => unreachable!("BAM input is dispatched to bam_reader"),
+            Source::Stream(src) => {
+                let records = match in_fmt {
+                    Format::Fastq => io::fastq::reader_from(src, false, false),
+                    Format::FastqGz => io::fastq::reader_from(src, true, threaded),
+                    Format::FastqBgzf => io::fastq::reader_from_bgzf(src, self.budget.decode),
+                    Format::Bam => unreachable!("BAM input is dispatched to bam_reader"),
+                };
+                // Errors name the input file; stdin has no name to give.
+                match input {
+                    Some(path) => {
+                        let name = path.display().to_string();
+                        Box::new(
+                            records.map(move |rec| rec.with_context(|| format!("reading {name}"))),
+                        )
+                    },
+                    None => records,
+                }
             },
             Source::Folder(paths) => {
                 io::dir::fastq_records(&paths, self.budget.decode, threaded, self.counters.clone())
@@ -1041,15 +1057,18 @@ fn is_no_op(cfg: &Config, same_format: bool) -> bool {
 /// key's sink is built by `open` over the key's path when its first record
 /// arrives, on the writer thread, once `split::route::OpenGuard` has created
 /// the path's directories and checked it against `protected` and the paths
-/// of earlier keys; a key no record reaches has no file.
+/// of earlier keys; a key no record reaches has no file. `open` is given the
+/// output buffer capacity: `KEYED_OUTPUT_BUFFER_CAPACITY` for a key's file,
+/// since every opened key keeps its buffer to the end of the run.
 fn output_sinks<S: 'static>(
     cfg: &Config,
     protected: Vec<(String, PathBuf)>,
-    mut open: impl FnMut(Option<&Path>) -> anyhow::Result<S> + Send + 'static,
+    mut open: impl FnMut(Option<&Path>, usize) -> anyhow::Result<S> + Send + 'static,
 ) -> anyhow::Result<workflow::KeyedSinks<S>> {
     let Some(splitter) = cfg.splitter.as_ref().filter(|s| s.opts.template.is_some()) else {
         return Ok(workflow::KeyedSinks::single(open(
             cfg.io.output.as_deref(),
+            io::fastq::OUTPUT_BUFFER_CAPACITY,
         )?));
     };
     let splitter = Arc::clone(splitter);
@@ -1057,9 +1076,13 @@ fn output_sinks<S: 'static>(
     Ok(workflow::KeyedSinks::with_opener(Box::new(move |key| {
         let path = splitter.table.path(key);
         guard.admit(&path)?;
-        open(Some(&path))
+        open(Some(&path), KEYED_OUTPUT_BUFFER_CAPACITY)
     })))
 }
+
+/// Output buffer of each key's file under an output template, smaller than a
+/// single output's, since a barcode panel can open hundreds of files.
+const KEYED_OUTPUT_BUFFER_CAPACITY: usize = 128 << 10;
 
 /// Checks, before any input is read, every path an output template without
 /// `{barcode}` can expand to: two bins on one path, or a path naming a

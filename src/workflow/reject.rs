@@ -3,22 +3,29 @@
 //! with a `wr:Z` tag naming the reason, by one writer thread fed from the
 //! reader and the render workers.
 
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
+use anyhow::Context;
 use noodles_sam::alignment::record::data::field::Tag;
 use noodles_sam::{self as sam};
 
 use crate::filter::DropReason;
 use crate::io::Format;
+use crate::io::bgzf::ParallelWriter;
 
 /// The aux tag carrying the rejection reason.
 pub(crate) const REASON_TAG: Tag = Tag::new(b'w', b'r');
 
 /// Items queued to the writer per worker.
 const QUEUE_PER_WORKER: usize = 4;
+
+/// Output buffer of the rejected-output file.
+const OUTPUT_BUFFER_CAPACITY: usize = 1 << 20;
 
 /// Why a read or segment was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,48 +125,50 @@ impl RejectWriter {
         let handle = match format {
             Format::Bam => {
                 let header = header.expect("BAM rejected output is given its header");
-                let mut sink = crate::io::bam::writer(Some(path), &header, false, level)?;
-                std::thread::Builder::new()
-                    .name("rejected-writer".into())
-                    .spawn(move || {
-                        let result = (|| {
-                            for item in &rx {
-                                match item {
-                                    RejectItem::Bam(rec) => {
-                                        sink.write_record_bytes(&header, &rec)?;
-                                    },
-                                    RejectItem::Fastq(_) => anyhow::bail!(
-                                        "a FASTQ record reached the BAM rejected output"
-                                    ),
-                                    RejectItem::End => break,
-                                }
-                            }
-                            sink.finish()
-                        })();
-                        fail(result)
-                    })?
+                if workers > 1 {
+                    let mut w = noodles_bam::io::Writer::from(parallel_bgzf(path, level, workers)?);
+                    w.write_header(&header)?;
+                    let sink = w.into_inner();
+                    spawn_writer(
+                        rx,
+                        sink,
+                        move |sink, item| match item {
+                            RejectItem::Bam(rec) => {
+                                Ok(crate::io::bam::write_record_bytes(sink, &header, &rec)?)
+                            },
+                            _ => anyhow::bail!("a FASTQ record reached the BAM rejected output"),
+                        },
+                        finish_parallel_bgzf,
+                        fail,
+                    )?
+                } else {
+                    let sink = crate::io::bam::writer(Some(path), &header, false, level)?;
+                    spawn_writer(
+                        rx,
+                        sink,
+                        move |sink, item| match item {
+                            RejectItem::Bam(rec) => Ok(sink.write_record_bytes(&header, &rec)?),
+                            _ => anyhow::bail!("a FASTQ record reached the BAM rejected output"),
+                        },
+                        crate::io::bam::BamSink::finish,
+                        fail,
+                    )?
+                }
             },
-            Format::Fastq | Format::FastqGz | Format::FastqBgzf => {
-                let mut sink = crate::io::fastq::writer_to(Some(path), format, level, false)?;
-                std::thread::Builder::new()
-                    .name("rejected-writer".into())
-                    .spawn(move || {
-                        use std::io::Write;
-                        let result = (|| {
-                            for item in &rx {
-                                match item {
-                                    RejectItem::Fastq(bytes) => sink.write_all(&bytes)?,
-                                    RejectItem::Bam(_) => anyhow::bail!(
-                                        "a BAM record reached the FASTQ rejected output"
-                                    ),
-                                    RejectItem::End => break,
-                                }
-                            }
-                            sink.finish()
-                        })();
-                        fail(result)
-                    })?
-            },
+            Format::FastqGz | Format::FastqBgzf if workers > 1 => spawn_writer(
+                rx,
+                parallel_bgzf(path, level, workers)?,
+                write_fastq,
+                finish_parallel_bgzf,
+                fail,
+            )?,
+            Format::Fastq | Format::FastqGz | Format::FastqBgzf => spawn_writer(
+                rx,
+                crate::io::fastq::writer_to(Some(path), format, level, false)?,
+                write_fastq,
+                crate::io::fastq::FastqOut::finish,
+                fail,
+            )?,
         };
         let rejects = Rejects {
             tx: tx.clone(),
@@ -176,6 +185,63 @@ impl RejectWriter {
             .join()
             .map_err(|_| anyhow::anyhow!("the rejected-record writer panicked"))?
     }
+}
+
+/// Starts the writer thread: `write` takes every item up to the end marker,
+/// then `finish` completes the file. `fail` names the file in the error and
+/// stores it for the producers.
+fn spawn_writer<S: Send + 'static>(
+    rx: Receiver<RejectItem>,
+    mut sink: S,
+    mut write: impl FnMut(&mut S, RejectItem) -> anyhow::Result<()> + Send + 'static,
+    finish: impl FnOnce(S) -> anyhow::Result<()> + Send + 'static,
+    fail: impl FnOnce(anyhow::Result<()>) -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<JoinHandle<anyhow::Result<()>>> {
+    Ok(std::thread::Builder::new()
+        .name("rejected-writer".into())
+        .spawn(move || {
+            let result = (|| {
+                for item in &rx {
+                    if matches!(item, RejectItem::End) {
+                        break;
+                    }
+                    write(&mut sink, item)?;
+                }
+                finish(sink)
+            })();
+            fail(result)
+        })?)
+}
+
+/// Appends one rejected FASTQ record.
+fn write_fastq<W: Write>(sink: &mut W, item: RejectItem) -> anyhow::Result<()> {
+    match item {
+        RejectItem::Fastq(bytes) => Ok(sink.write_all(&bytes)?),
+        _ => anyhow::bail!("a BAM record reached the FASTQ rejected output"),
+    }
+}
+
+/// A BGZF writer over `path` that compresses blocks on threads of its own,
+/// half the run's workers and at least one. The threads are idle unless
+/// records are rejected.
+fn parallel_bgzf(
+    path: &Path,
+    level: u8,
+    workers: usize,
+) -> anyhow::Result<ParallelWriter<BufWriter<File>>> {
+    let file = File::create(path).with_context(|| format!("creating output {}", path.display()))?;
+    ParallelWriter::new(
+        BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, file),
+        level,
+        workers / 2,
+    )
+}
+
+/// Writes the remaining blocks and the EOF block and flushes the file, so a
+/// write error surfaces here.
+fn finish_parallel_bgzf(sink: ParallelWriter<BufWriter<File>>) -> anyhow::Result<()> {
+    sink.finish()?;
+    Ok(())
 }
 
 /// Resolves the rejected output format from `path` and checks that it shares

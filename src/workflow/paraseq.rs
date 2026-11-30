@@ -3,18 +3,18 @@
 //! record copying leaves the serial reader.
 
 use std::io::Read;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
 
 use paraseq::prelude::*;
 
 use super::fastq::render_record_ref;
-use super::{BatchSink, Counters, FirstError, Parts, Stats};
+use super::{BatchSink, BufferPool, Counters, FirstError, Parts, Stats};
 use crate::config::Config;
 
 /// Most records per set handed to one worker.
-const RECORDS_PER_SET: usize = 128;
+const RECORDS_PER_SET: usize = 1024;
 
 /// Bases per set the record count is sized for, from the first record's
 /// length, so a set of long reads stays near the seq_io path's batch weight.
@@ -32,9 +32,6 @@ pub(crate) fn selected() -> bool {
     std::env::var_os(PARSER_VAR).is_some_and(|v| v == "paraseq")
 }
 
-/// Drained output buffers the writer returns for workers to render into.
-type BufferPool = Arc<Mutex<Vec<Vec<u8>>>>;
-
 /// One worker's state: its render parts (key 0 only, since a paraseq run has
 /// no `--targets`), its raw Phred scratch buffer, its counts since the last
 /// hand-off, the writer channel and the shared buffer pool.
@@ -43,7 +40,9 @@ struct Processor {
     cfg: Arc<Config>,
     counters: Arc<Counters>,
     tx: SyncSender<Vec<u8>>,
-    reuse: BufferPool,
+    /// Written buffers the writer returns: rendered sets for plain output,
+    /// compressed sets at a BGZF level.
+    reuse: Arc<BufferPool>,
     level: Option<u8>,
     ordered: bool,
     aborted: Arc<AtomicBool>,
@@ -51,9 +50,37 @@ struct Processor {
     qual: Vec<u8>,
     reads: u64,
     bases: u64,
+    /// The finished set awaiting hand-off: rendered and, at a BGZF level,
+    /// compressed outside the ordering gate that `on_batch_complete` runs in.
+    packed: Option<Vec<u8>>,
 }
 
 impl<Rf: Record> ParallelProcessor<Rf> for Processor {
+    /// Renders the set and packs it. Packing runs here, outside the ordering
+    /// gate that serializes `on_batch_complete` under `--preserve-order`.
+    fn process_record_batch(&mut self, records: impl Iterator<Item = Rf>) -> paraseq::Result<()> {
+        for record in records {
+            self.process_record(record)?;
+        }
+        debug_assert!(
+            self.parts.only_first(),
+            "a paraseq run renders to key 0 only"
+        );
+        let packed = match self.level {
+            Some(level) => {
+                // Clearing in place keeps the buffer's capacity for the next set.
+                let buf = self.parts.part(0);
+                let mut out = self.reuse.take();
+                crate::io::bgzf::encode(level, buf, &mut out)?;
+                buf.clear();
+                out
+            },
+            None => std::mem::replace(self.parts.part(0), self.reuse.take()),
+        };
+        self.packed = Some(packed);
+        Ok(())
+    }
+
     fn process_record(&mut self, record: Rf) -> paraseq::Result<()> {
         if self.aborted.load(Ordering::Relaxed) {
             return Err(anyhow::anyhow!("run aborted").into());
@@ -88,27 +115,8 @@ impl<Rf: Record> ParallelProcessor<Rf> for Processor {
             .fetch_add(self.bases, Ordering::Relaxed);
         self.reads = 0;
         self.bases = 0;
-        debug_assert!(
-            self.parts.only_first(),
-            "a paraseq run renders to key 0 only"
-        );
-        let packed = match self.level {
-            Some(level) => {
-                // Clearing in place keeps the buffer's capacity for the next set.
-                let buf = self.parts.part(0);
-                let out = crate::io::fastq::encode_blocks(level, buf)?;
-                buf.clear();
-                out
-            },
-            None => {
-                let fresh = self
-                    .reuse
-                    .lock()
-                    .ok()
-                    .and_then(|mut pool| pool.pop())
-                    .unwrap_or_default();
-                std::mem::replace(self.parts.part(0), fresh)
-            },
+        let Some(packed) = self.packed.take() else {
+            return Ok(());
         };
         if self.tx.send(packed).is_err() {
             self.aborted.store(true, Ordering::Relaxed);
@@ -140,8 +148,7 @@ pub(crate) fn run_fastq_paraseq<W: BatchSink>(
     let queue = (workers * QUEUE_PER_WORKER).max(2);
     let (tx, rx) = sync_channel::<Vec<u8>>(queue);
     // Every buffer in flight is either queued or held by a worker.
-    let pool_cap = queue + workers;
-    let reuse: BufferPool = Arc::new(Mutex::new(Vec::with_capacity(pool_cap)));
+    let reuse = Arc::new(BufferPool::new(queue + workers));
     let aborted = Arc::new(AtomicBool::new(false));
     let write_err: FirstError<std::io::Error> = FirstError::new();
     let mut reader = paraseq::fastq::Reader::with_batch_size(input, RECORDS_PER_SET)?;
@@ -162,6 +169,7 @@ pub(crate) fn run_fastq_paraseq<W: BatchSink>(
         qual: Vec::new(),
         reads: 0,
         bases: 0,
+        packed: None,
     };
 
     let result = std::thread::scope(|s| {
@@ -170,7 +178,7 @@ pub(crate) fn run_fastq_paraseq<W: BatchSink>(
         let reuse = &reuse;
         s.spawn(move || {
             let mut errored = false;
-            for mut batch in &rx {
+            for batch in &rx {
                 if errored {
                     continue;
                 }
@@ -178,14 +186,7 @@ pub(crate) fn run_fastq_paraseq<W: BatchSink>(
                     write_err.record(e, aborted);
                     errored = true;
                 }
-                if level.is_none() {
-                    batch.clear();
-                    if let Ok(mut pool) = reuse.lock()
-                        && pool.len() < pool_cap
-                    {
-                        pool.push(batch);
-                    }
-                }
+                reuse.put(batch);
             }
         });
         let result = reader.process_parallel(&mut processor, workers);

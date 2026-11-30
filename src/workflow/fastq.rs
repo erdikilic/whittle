@@ -121,7 +121,8 @@ fn render_plain_record(
 /// Renders a rejected plain FASTQ segment, or the whole read, with its reason
 /// tag in the header.
 fn rejected_fastq(name: &[u8], seq: &[u8], qual: &[u8], rejection: Rejection) -> Vec<u8> {
-    let mut out = Vec::new();
+    // Sized for the header, reason tag, sequence, separator and quality.
+    let mut out = Vec::with_capacity(name.len() + 2 * seq.len() + 48);
     match rejection {
         Rejection::Segment {
             idx,
