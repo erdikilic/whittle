@@ -246,10 +246,12 @@ Formats are taken from the path extension, a stream sniff, or `--input-format`/`
 
 ## Citation
 
-A manuscript describing whittle (Kılıç E, Otlu B. whittle: annotation-preserving trimming and filtering of
-long reads) is under review. Until it is published, please cite the software archive:
+If you use whittle, please cite the preprint:
 
-Kılıç E. whittle. Zenodo. https://doi.org/10.5281/zenodo.21355498
+Kılıç E, Otlu B. whittle: annotation-preserving trimming and filtering of long reads. bioRxiv
+(2026). https://doi.org/10.64898/2026.11.27.769621
+
+The software archive is available on Zenodo: https://doi.org/10.5281/zenodo.21355498
 
 ## License
 
