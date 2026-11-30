@@ -51,8 +51,9 @@ struct Cli {
         help_heading = "Setup"
     )]
     out_format: Option<Format>,
-    /// Worker threads, at least 1; values above the CPU count are clamped to
-    /// it. Defaults to all detected CPUs.
+    /// Worker threads that decode, trim and compress, at least 1; values above
+    /// the CPU count are clamped to it. The output writer threads, which wait
+    /// on I/O, run beside them. Defaults to all detected CPUs.
     #[arg(
         short = 't',
         long,
@@ -307,7 +308,11 @@ struct Cli {
     /// FASTA to stdout and exit. No reads are trimmed or written and no JSON
     /// summary is written; -o, --rejected-output and --summary-json are
     /// ignored with a warning.
-    #[arg(long = "adapter-discover-only", help_heading = "Adapter trimming")]
+    #[arg(
+        long = "adapter-discover-only",
+        alias = "adapter-report",
+        help_heading = "Adapter trimming"
+    )]
     adapter_discover_only: bool,
 
     /// Assign every output read or segment to a target from the sequences at
@@ -1086,7 +1091,6 @@ mod tests {
             "--adapter-sample",
             "--adapter-infer",
             "--adapter-infer-policy",
-            "--adapter-report",
             "--progress",
             "--split-by",
             "--split-require",
@@ -1121,6 +1125,25 @@ mod tests {
         let help = command().render_long_help().to_string();
         assert!(
             !help.contains("head-crop") && !help.contains("tail-crop"),
+            "{help}"
+        );
+    }
+
+    /// The 1.0.0 spellings `--adapter-report`, `--quality-mode arithmetic` and
+    /// `--quality-trim best` stay accepted without appearing in `--help`.
+    #[test]
+    fn release_1_0_spellings_parse_and_are_hidden() {
+        let c = Cli::try_parse_from(["whittle", "--adapter-report"]).unwrap();
+        assert!(c.adapter_discover_only);
+        let c = Cli::try_parse_from(["whittle", "--quality-mode", "arithmetic"]).unwrap();
+        assert_eq!(c.qual_mode, QualMode::PhredMean);
+        let c = Cli::try_parse_from(["whittle", "--quality-trim", "best"]).unwrap();
+        assert_eq!(c.quality_trim, Some(QualityMethod::BestSegment));
+        let help = command().render_long_help().to_string();
+        assert!(
+            !help.contains("adapter-report")
+                && !help.contains("- arithmetic:")
+                && !help.contains("- best:"),
             "{help}"
         );
     }

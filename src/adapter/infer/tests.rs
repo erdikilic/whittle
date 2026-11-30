@@ -2511,3 +2511,39 @@ fn the_strands_of_several_templates_divide_into_templates() {
         vec![None, Some(Division::Templates), Some(Division::Templates)]
     );
 }
+
+/// Two native barcodes behind one adapter, each read at both ends of its own
+/// molecules: the mirror of each barcode recurs at the other end of the
+/// reads that open with it, and the path divides into barcodes at the end of
+/// the adapter.
+#[test]
+fn barcodes_at_both_ends_divide_into_barcodes() {
+    let adapter = random_bases(91_001, 32);
+    let barcodes = [random_bases(91_012, 24), random_bases(91_023, 24)];
+    let reads: Vec<Vec<u8>> = (0..400u64)
+        .map(|i| {
+            let barcode = &barcodes[usize::from(i % 5 < 3)];
+            let insert = random_bases(92_000 + i, 300);
+            [&adapter[..], barcode, &insert, &rc(barcode), &rc(&adapter)].concat()
+        })
+        .collect();
+    let windows: Vec<&[u8]> = reads.iter().map(|r| &r[..100]).collect();
+    let partners: Vec<&[u8]> = reads.iter().map(|r| &r[r.len() - 100..]).collect();
+    let cons = [&adapter[..], &barcodes[1][..]].concat();
+    let counts = kmer_counts(&windows, KMER_K);
+    let divisions = division_point(&cons, &counts, 0, cons.len(), End::Five);
+    let kinds: Vec<Option<Division>> = divisions
+        .iter()
+        .filter(|(edge, _)| *edge == adapter.len())
+        .map(|(_, words)| {
+            division_kind(
+                &adapter[adapter.len() - KMER_K..],
+                words,
+                &windows,
+                &partners,
+                0.2,
+            )
+        })
+        .collect();
+    assert!(kinds.contains(&Some(Division::Barcodes)), "{kinds:?}");
+}

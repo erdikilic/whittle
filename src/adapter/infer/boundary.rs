@@ -508,6 +508,9 @@ pub(super) enum Division {
     /// The starts of templates behind one primer: the insert begins at the
     /// division.
     Templates,
+    /// Barcodes read at both ends of their molecules: the shared layer ends
+    /// at the division, and each continuation opens a layer of its own.
+    Barcodes,
 }
 
 /// Reads what a path divides into from where each continuation recurs
@@ -522,8 +525,9 @@ pub(super) enum Division {
 /// its other strand at the other end of reads that hold neither
 /// continuation (`Division::Templates`): behind the other primer, or, with
 /// one primer at both ends of a molecule, behind the same primer in reads
-/// that open with a further continuation. A barcode read at both ends
-/// recurs in its own reads and is neither. The reads holding each mirror,
+/// that open with a further continuation. A barcode read at both ends of its
+/// molecules recurs at the other end of its own reads (`Division::Barcodes`).
+/// The reads holding each mirror,
 /// at least `MIN_SUPPORT_WINDOWS` and `1 / MIRROR_SUPPORT_DIVISOR` of the
 /// partners, must hold one kind `RUN_JUMP`-fold more often than the
 /// others. The words must differ beyond their edit budget, as the variants
@@ -592,6 +596,8 @@ pub(super) fn division_kind(
             Some(Division::Strands)
         } else if neither >= jump * (own + both + other) {
             Some(Division::Templates)
+        } else if own >= jump * (other + both + neither) {
+            Some(Division::Barcodes)
         } else {
             None
         };

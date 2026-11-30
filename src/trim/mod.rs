@@ -13,6 +13,7 @@ pub enum QualityMethod {
     /// Trim each end up to the first base at or above the cutoff
     Ends,
     /// Keep the single best segment under the modified Mott score
+    #[value(alias = "best")]
     BestSegment,
     /// Keep every maximal segment under the modified Mott score
     Segments,

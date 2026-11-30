@@ -281,11 +281,13 @@ each continuation is found at the other read end:
   molecule, behind the same primer in reads that open with a further
   continuation. The insert begins at the division, as at a column that
   follows the template.
+- A native barcode read at both ends of its molecules is found at the other
+  end of its own reads. The layer ends at the division, and each barcode is
+  a layer of its own behind it, as the primers of the two strands are.
 
 Each reverse complement must be found in at least 20 reads and one in 8 of
 the reads with an other end, and the reads holding it must hold one kind
-fourfold more often than the others; a barcode read at both ends is found in
-its own reads and divides neither way. The primers of the two strands must
+fourfold more often than the others. The primers of the two strands must
 hold at least three quarters of the reads holding the k-mer before them: the
 two strands of one of several templates behind one primer at both ends of a
 molecule are also found in each other's reads, but hold only that
@@ -296,8 +298,8 @@ opens a branch that rejoins the path within 16 k-mers, and variants of a
 conserved insert are one sequence, so neither divides a layer. A path
 divides at the first such point inward from the read end. A
 candidate that reaches past the shared layer of a division into strand
-primers, in most of the reads holding both, is left to the next layer, which
-assembles the primers whole behind it. A homopolymer run of at least 8 bases at the inner
+primers or barcodes, in most of the reads holding both, is left to the next
+layer, which assembles them whole behind it. A homopolymer run of at least 8 bases at the inner
 end of a candidate, such as the poly(A) tail behind an oligo(dT) primer,
 varies in length between reads and is left to the insert. The k-mers that
 reach into such a run keep their support through its length errors and can

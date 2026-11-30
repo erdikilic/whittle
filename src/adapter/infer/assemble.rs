@@ -6,8 +6,8 @@ use super::*;
 /// An assembled end candidate: sequence, support, whether an independent
 /// insert boundary was found, the summed original k-mer support of the
 /// retained span, whether the assembly window could not bound the
-/// insert-facing side, and the opening k-mers of the strand-specific layers
-/// it divides into, empty unless it ends at a division into strand primers
+/// insert-facing side, and the opening k-mers of the layers it divides
+/// into, empty unless it ends at a division into strand primers or barcodes
 /// (`division_kind`).
 pub(super) type Candidate = (Vec<u8>, f64, bool, u64, bool, Vec<Vec<u8>>);
 
@@ -81,13 +81,13 @@ pub(super) struct EndGraph<'a> {
 }
 
 impl EndGraph<'_> {
-    /// Returns the opening k-mers of the strand-specific layers that the
-    /// paths divide into, as this end reads them.
+    /// Returns the opening k-mers of the layers that the paths divide into,
+    /// strand primers or barcodes, as this end reads them.
     pub(super) fn strand_words(&self) -> Vec<Vec<u8>> {
         self.paths
             .iter()
             .filter_map(|path| path.division.as_ref())
-            .filter(|(_, kind, _)| *kind == Division::Strands)
+            .filter(|(_, kind, _)| matches!(kind, Division::Strands | Division::Barcodes))
             .flat_map(|(_, _, words)| words.iter().cloned())
             .collect()
     }
@@ -242,7 +242,7 @@ pub(super) fn assemble(
                 End::Three => lo = edge,
             }
             match kind {
-                Division::Strands => {
+                Division::Strands | Division::Barcodes => {
                     rises = true;
                     divided = continuations.to_vec();
                 },

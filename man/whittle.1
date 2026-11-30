@@ -57,7 +57,7 @@ bam: Unaligned BAM
 .RE
 .TP
 \fB\-t\fR, \fB\-\-threads\fR \fI<N>\fR
-Worker threads, at least 1; values above the CPU count are clamped to it. Defaults to all detected CPUs
+Worker threads that decode, trim and compress, at least 1; values above the CPU count are clamped to it. The output writer threads, which wait on I/O, run beside them. Defaults to all detected CPUs
 .TP
 \fB\-\-preserve\-order\fR
 Write records in input order when running with more than one thread. Without it, records are written as they finish, which is faster and uses less memory but is not reproducible between runs

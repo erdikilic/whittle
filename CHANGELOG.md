@@ -94,22 +94,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `uncertain_bases`, since the trimming sequence spans the whole consensus,
   and `mods::ModCode::Chebi` holds the digits of the identifier as written
   (`Vec<u8>`) instead of a `u32`.
-- `--remove-kinetics` is folded into `--remove-tag`, which now takes
-  comma-separated lists and the group names `kinetics`, `mods` and `moves`
-  (`signal` is accepted for `moves`).
-  The summary JSON drops `params.strip_kinetics` and moves to
-  `schema_version` 2.
-- `--discover-adapters [trim|report]` is replaced by `--adapter-discover`
-  (discover and trim) and `--adapter-discover-only` (print the discovered
-  FASTA and exit without trimming or writing reads). `-o`,
+- The `--remove-tag` group `signal` is renamed `moves`; `signal` remains
+  accepted.
+- `--adapter-report` is renamed `--adapter-discover-only` (print the
+  discovered FASTA and exit without trimming or writing reads); the old name
+  remains accepted but is no longer listed in `--help`. `-o`,
   `--rejected-output` and `--summary-json` given with
   `--adapter-discover-only` are reported with the startup banner, before
   discovery runs. `params.adapters.infer` in the summary JSON reads `off` or
-  `discover`.
+  `discover`, no longer `report`.
 - The `--quality-mode` value `arithmetic` is renamed `phred-mean` and the
   `--quality-trim` method `best` is renamed `best-segment`; the old values
-  are not accepted. `--head-crop` and `--tail-crop` remain accepted for
-  `--trim-front` and `--trim-tail` but are no longer listed in `--help`.
+  remain accepted but are no longer listed in `--help`. `--head-crop` and
+  `--tail-crop` remain accepted for `--trim-front` and `--trim-tail` but are
+  no longer listed in `--help`.
 - The summary JSON names each parameter after its flag:
   `params.min_quality`, `params.max_quality`, `params.quality_mode`,
   `params.trim_front`, `params.trim_tail`, `params.preserve_order` and
@@ -120,19 +118,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the reason of an unassigned one, and the filter decision of every read of
   a BAM run that copies records without trimming them. The per-offset
   `Mirror` lines of adapter discovery are logged at trace instead of debug.
-- Adapter trimming handles partial adapters, classifies hits by position, and
-  cleans up chimeric junctions. A rear adapter cut short by the read end, or a
-  front adapter missing its first bases, is trimmed when at least 10 of its
-  bases align flush with the end; the error rate applies to the bases beyond
-  the first 9, so a 10-base overlap must match exactly. A hit in the head
-  zone trims the 5' end and a hit in the tail zone the 3' end, whichever
-  catalog entry matched.
-  Every piece an interior excision creates is searched again at its new end,
-  so a primer, barcode, or truncated adapter next to a junction is trimmed as
-  at a physical read end, and an adapter remnant followed by up to 36
-  unalignable bases is found by a masked search. Excisions separated by fewer
-  bases than `--min-length`, or by at most 11 bases, merge into one.
-
 ### Removed
 - The progress bar, the indicatif dependency and `--progress`. Logging
   follows `-v` and `--quiet` alone: info by default, debug with `-v`, trace
@@ -144,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `obs::ProgressHandle::is_bar` are removed.
 
 ### Fixed
+- Adapter discovery divides a path at native barcodes read at both ends of
+  their molecules, so the adapter in front of them and each barcode are
+  kept as layers of their own. A sample of two barcodes no longer loses its
+  ligation adapter from the discovered set.
 - An integer `qs` classifies a record as PacBio only together with `qe`, so
   ONT reads with an integer mean quality `qs` keep dorado's subread tags
   (`pi`, `rn`, `me`, `er`) on a split and a `qs` of their kept bases.

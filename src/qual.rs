@@ -124,6 +124,7 @@ pub enum QualMode {
     /// Mean error probability, expressed as a Phred score.
     Mean,
     /// Arithmetic mean of the Phred scores.
+    #[value(alias = "arithmetic")]
     PhredMean,
     /// Median Phred score.
     Median,
