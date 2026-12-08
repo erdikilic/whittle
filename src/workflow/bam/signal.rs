@@ -105,7 +105,7 @@ impl<'a> MoveIndex<'a> {
             .data()
             .get(&Tag::new(b'm', b'v'))
             .and_then(parse_move_table)?;
-        let mut boundaries = Vec::new();
+        let mut boundaries = Vec::with_capacity(src.sequence().len() + 1);
         for (i, &m) in moves.iter().enumerate() {
             match m {
                 0 => {},

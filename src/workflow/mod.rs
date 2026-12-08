@@ -86,10 +86,11 @@ pub(crate) const FASTQ_BATCH: BatchPolicy = BatchPolicy {
     queue_per_worker: 2,
 };
 
-/// BAM batches: records that decode to large owned buffers.
+/// BAM batches: bounded by base weight for long reads and by record count so
+/// short reads still fill complete BGZF blocks per batch.
 pub(crate) const BAM_BATCH: BatchPolicy = BatchPolicy {
     target_weight: 1024 * 1024,
-    max_items: 16,
+    max_items: 128,
     queue_per_worker: 1,
 };
 
@@ -1046,11 +1047,16 @@ mod tests {
         .collect();
         assert_eq!(by_weight.iter().map(Vec::len).collect::<Vec<_>>(), [3, 2]);
 
-        let bam: Vec<Vec<usize>> =
-            Batches::new(vec![1usize; 65].into_iter(), |n: &usize| *n, BAM_BATCH).collect();
+        let limit = BAM_BATCH.max_items;
+        let bam: Vec<Vec<usize>> = Batches::new(
+            vec![1usize; limit * 2 + 1].into_iter(),
+            |n: &usize| *n,
+            BAM_BATCH,
+        )
+        .collect();
         assert_eq!(
             bam.iter().map(Vec::len).collect::<Vec<_>>(),
-            [16, 16, 16, 16, 1]
+            [limit, limit, 1]
         );
     }
 

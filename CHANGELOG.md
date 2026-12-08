@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The minimum supported Rust version is 1.99, which noodles-cram requires.
+- BAM input is scanned once per record for legacy tag forms, and a BAM batch
+  holds up to 128 records, which lowers CPU time and output size on short
+  reads.
 
 ## [1.1.0] - 2026-12-08
 

@@ -49,7 +49,10 @@ fn unpack_bases(packed: &[u8], len: usize) -> Vec<u8> {
         }
         pairs
     };
-    let mut bases: Vec<u8> = packed.iter().flat_map(|&b| PAIRS[usize::from(b)]).collect();
+    let mut bases = Vec::with_capacity(packed.len() * 2);
+    for &b in packed {
+        bases.extend_from_slice(&PAIRS[usize::from(b)]);
+    }
     bases.truncate(len);
     bases
 }

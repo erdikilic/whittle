@@ -108,6 +108,20 @@ pub(super) fn current_tags(
     Ok(upgraded_tags(&record, counters)?.unwrap_or(record))
 }
 
+/// Decodes an integer aux field from its raw BAM value bytes (`ty` + value),
+/// returning `None` for non-integer types.
+fn raw_field_integer(ty: u8, value: &[u8]) -> Option<i64> {
+    Some(match ty {
+        b'c' => i64::from(value[0] as i8),
+        b'C' => i64::from(value[0]),
+        b's' => i64::from(i16::from_le_bytes([value[0], value[1]])),
+        b'S' => i64::from(u16::from_le_bytes([value[0], value[1]])),
+        b'i' => i64::from(i32::from_le_bytes([value[0], value[1], value[2], value[3]])),
+        b'I' => i64::from(u32::from_le_bytes([value[0], value[1], value[2], value[3]])),
+        _ => return None,
+    })
+}
+
 /// Rebuilds a raw record that carries a legacy tag form with the tags of
 /// `upgrade_legacy_tags` and counts it in `Counters::legacy_tags_reads`. The
 /// workflows process the rebuilt record as any other. `None` for a record
@@ -116,31 +130,55 @@ pub(super) fn upgraded_tags(
     record: &bam::Record,
     counters: &Counters,
 ) -> anyhow::Result<Option<bam::Record>> {
-    let data = record.data();
-    let has = |t: [u8; 2]| data.get(&Tag::new(t[0], t[1])).is_some();
-    let integer_qs = data
-        .get(&Tag::new(b'q', b's'))
-        .and_then(Result::ok)
-        .is_some_and(|value| raw_integer(&value).is_some())
-        && ont_integer_qs(record.name().map(AsRef::as_ref), has(*b"qe"));
-    let integer = |t: &[u8; 2]| {
-        data.get(&Tag::new(t[0], t[1]))
-            .and_then(Result::ok)
-            .and_then(|value| raw_integer(&value))
-    };
+    // Inspect all legacy-relevant tags in one scan of the raw aux block.
+    let aux = record.data().as_bytes();
+    let mut has_legacy_mod = false;
+    let mut qs_val: Option<Option<i64>> = None;
+    let mut qe_val: Option<Option<i64>> = None;
+    let mut hifi_lens: [Option<Option<usize>>; 4] = [None; 4];
+    let mut pos = 0;
+    while pos < aux.len() {
+        let Ok(field) = next_field(aux, pos) else {
+            break;
+        };
+        pos = field.bytes.end;
+        let value = &aux[field.bytes.start + 3..field.bytes.end];
+        match field.tag {
+            [b'M', b'm'] | [b'M', b'l'] => has_legacy_mod = true,
+            [b'q', b's'] if qs_val.is_none() => {
+                qs_val = Some(raw_field_integer(field.ty, value));
+            },
+            [b'q', b'e'] if qe_val.is_none() => {
+                qe_val = Some(raw_field_integer(field.ty, value));
+            },
+            tag => {
+                if let Some(slot) = HIFI_KINETICS_TAGS.iter().position(|t| *t == tag)
+                    && hifi_lens[slot].is_none()
+                {
+                    hifi_lens[slot] = Some(field.array.map(|(_, count)| count));
+                }
+            },
+        }
+    }
+    let qs_int = qs_val.flatten();
+    let qe_int = qe_val.flatten();
+    let integer_qs =
+        qs_int.is_some() && ont_integer_qs(record.name().map(AsRef::as_ref), qe_val.is_some());
     let len = record.sequence().len();
-    let unclipped = integer(b"qs")
-        .zip(integer(b"qe"))
+    let unclipped = qs_int
+        .zip(qe_int)
         .and_then(|(qs, qe)| kept_span(qs, qe, len))
         .is_some_and(|span| {
-            HIFI_KINETICS_TAGS.into_iter().any(|t| {
-                data.get(&Tag::new(t[0], t[1]))
-                    .and_then(Result::ok)
-                    .and_then(|value| raw_array_len(&value))
-                    .is_some_and(|whole| unclipped_window(t, whole, span, len).is_some())
-            })
+            HIFI_KINETICS_TAGS
+                .into_iter()
+                .zip(hifi_lens)
+                .any(|(t, whole)| {
+                    whole
+                        .flatten()
+                        .is_some_and(|w| unclipped_window(t, w, span, len).is_some())
+                })
         });
-    if !integer_qs && !unclipped && !LEGACY_MOD_TAGS.iter().any(|&(t, _)| has(t)) {
+    if !integer_qs && !unclipped && !has_legacy_mod {
         return Ok(None);
     }
     let mut decoded = decode_raw_record(record).with_context(read_context(record))?;

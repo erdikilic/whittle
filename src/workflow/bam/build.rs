@@ -260,8 +260,8 @@ fn edit_fields(
         updates.retain(|(t, _)| !remove.contains(&<[u8; 2]>::from(*t)));
     }
 
-    let mut fields = Vec::new();
-    let mut seen: Vec<[u8; 2]> = Vec::new();
+    let mut fields = Vec::with_capacity(24);
+    let mut seen: Vec<[u8; 2]> = Vec::with_capacity(24);
     let mut pos = 0;
     while pos < aux.len() {
         let field = next_field(aux, pos)?;
