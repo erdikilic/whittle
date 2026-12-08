@@ -91,6 +91,13 @@ pub fn reader_from(
     }
 }
 
+/// Wraps a BAM reader positioned after the header as a raw record iterator.
+pub(crate) fn raw_records<R: io::Read + Send + 'static>(
+    reader: bam::io::Reader<R>,
+) -> RawRecordIter {
+    Box::new(RawRecordIterImpl { reader })
+}
+
 struct RawRecordIterImpl<R: io::Read> {
     reader: bam::io::Reader<R>,
 }
@@ -119,9 +126,20 @@ const OUTPUT_BUFFER_CAPACITY: usize = 1 << 20;
 /// The buffered destination of a BAM sink.
 type BufferedOutput = BufWriter<Box<dyn Write + Send>>;
 
-/// A BAM output sink. `Single` compresses in the writing thread for a
-/// sequential run; `Blocks` takes BGZF blocks the render workers compressed
-/// (see `workflow::run_parallel`) and writes the bytes through.
+/// How the render workers of a parallel run pack a batch of output records:
+/// BGZF blocks at a compression level for BAM, containers for CRAM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputCodec {
+    /// BGZF-compressed BAM at a DEFLATE level, 0 to 9.
+    Bgzf(u8),
+    /// CRAM containers.
+    Cram,
+}
+
+/// A BAM or CRAM output sink. `Single` compresses in the writing thread for a
+/// sequential BAM run; `Blocks` takes BGZF blocks the render workers compressed
+/// (see `workflow::run_parallel`) and writes the bytes through; `Cram` takes
+/// records or worker-encoded containers.
 pub enum BamSink {
     /// Single-threaded BGZF writer.
     Single(bam::io::Writer<crate::io::bgzf::Writer<BufferedOutput>>),
@@ -130,6 +148,18 @@ pub enum BamSink {
         /// The output, positioned after the header blocks.
         inner: BufferedOutput,
     },
+    /// CRAM output, header already written.
+    Cram(Box<crate::io::cram::CramSink>),
+}
+
+/// Builds a CRAM sink with the header written.
+pub(crate) fn cram_writer_with_capacity(
+    output: Option<&Path>,
+    header: &sam::Header,
+    capacity: usize,
+) -> anyhow::Result<BamSink> {
+    crate::io::cram::writer_with_capacity(output, header, capacity)
+        .map(|sink| BamSink::Cram(Box::new(sink)))
 }
 
 /// Builds the sink with the header written: `Blocks` when `parallel`,
@@ -169,15 +199,9 @@ pub(crate) fn writer_with_capacity(
     })
 }
 
-/// Writes one encoded BAM record, given without its `block_size` prefix, to
-/// `dst` under `header`: the prefix, then the record bytes. A reference
-/// sequence ID or mate reference sequence ID that names no `@SQ` entry of
-/// `header` is refused, as the noodles encoder refuses it.
-pub(crate) fn write_record_bytes(
-    dst: &mut impl Write,
-    header: &sam::Header,
-    record: &[u8],
-) -> io::Result<()> {
+/// Checks that a raw BAM record's reference and mate reference sequence IDs
+/// name entries of `header`, as the noodles encoder checks them.
+pub(crate) fn check_record_references(header: &sam::Header, record: &[u8]) -> io::Result<()> {
     const REFERENCE_ID: usize = 0;
     const MATE_REFERENCE_ID: usize = 20;
     let references = header.reference_sequences().len();
@@ -193,6 +217,19 @@ pub(crate) fn write_record_bytes(
             ));
         }
     }
+    Ok(())
+}
+
+/// Writes one encoded BAM record, given without its `block_size` prefix, to
+/// `dst` under `header`: the prefix, then the record bytes. A reference
+/// sequence ID or mate reference sequence ID that names no `@SQ` entry of
+/// `header` is refused, as the noodles encoder refuses it.
+pub(crate) fn write_record_bytes(
+    dst: &mut impl Write,
+    header: &sam::Header,
+    record: &[u8],
+) -> io::Result<()> {
+    check_record_references(header, record)?;
     let block_size =
         u32::try_from(record.len()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     dst.write_all(&block_size.to_le_bytes())?;
@@ -201,30 +238,35 @@ pub(crate) fn write_record_bytes(
 
 impl BamSink {
     /// Writes one encoded record under `header` (`write_record_bytes`);
-    /// `Single` only.
+    /// `Single` and `Cram` only.
     pub fn write_record_bytes(&mut self, header: &sam::Header, record: &[u8]) -> io::Result<()> {
         match self {
             BamSink::Single(w) => write_record_bytes(w.get_mut(), header, record),
+            BamSink::Cram(sink) => sink.push_record_bytes(header, record),
             BamSink::Blocks { .. } => Err(io::Error::other(
                 "a block sink takes compressed blocks, not records",
             )),
         }
     }
 
-    /// Writes one raw record under `header` without decoding it; `Single` only.
+    /// Writes one raw record under `header` without decoding it; `Single` and
+    /// `Cram` only.
     pub fn write_raw_record(&mut self, header: &sam::Header, rec: &bam::Record) -> io::Result<()> {
         match self {
             BamSink::Single(w) => w.write_record(header, rec),
+            BamSink::Cram(sink) => sink.push_raw_record(header, rec),
             BamSink::Blocks { .. } => Err(io::Error::other(
                 "a block sink takes compressed blocks, not records",
             )),
         }
     }
 
-    /// Writes compressed BGZF blocks through; `Blocks` only.
+    /// Writes worker-packed BGZF blocks or CRAM containers through; `Blocks`
+    /// and `Cram` only.
     pub fn write_blocks(&mut self, blocks: &[u8]) -> io::Result<()> {
         match self {
             BamSink::Blocks { inner } => inner.write_all(blocks),
+            BamSink::Cram(sink) => sink.write_containers(blocks),
             BamSink::Single(_) => Err(io::Error::other(
                 "a record sink takes records, not compressed blocks",
             )),
@@ -241,6 +283,7 @@ impl BamSink {
                 inner.write_all(&crate::io::bgzf::EOF_BLOCK)?;
                 inner
             },
+            BamSink::Cram(sink) => return sink.finish(),
         };
         inner.flush()?;
         Ok(())
@@ -596,7 +639,7 @@ mod tests {
         // The records are read back through a 4-worker multithreaded reader.
         let (_h, records) = reader_from(Box::new(File::open(&path).unwrap()), 4).unwrap();
         let names: Vec<Vec<u8>> = records
-            .map(|r| r.unwrap().name().map(|n| n.to_vec()).unwrap_or_default())
+            .map(|r| r.unwrap().name().map_or_default(|n| n.to_vec()))
             .collect();
         assert_eq!(names.len(), 2);
         assert!(names.contains(&b"r1".to_vec()) && names.contains(&b"r2".to_vec()));

@@ -270,11 +270,11 @@ pub struct Config {
     /// them since they place the raw signal in its parent.
     pub update_moves: bool,
     /// Aux tags removed from every output record (`--remove-tag`,
-    /// its groups). Requires BAM or tagged FASTQ;
+    /// its groups). Requires BAM, CRAM or tagged FASTQ;
     /// `guards::guard_tag_flags` rejects input without auxiliary tags.
     pub remove_tags: TagRemoval,
     /// The `--tag-filter` expressions; a read must satisfy every one to be
-    /// processed. Requires BAM or tagged FASTQ input.
+    /// processed. Requires BAM, CRAM or tagged FASTQ input.
     pub tag_filters: crate::tagfilter::TagFilters,
     /// Whether multithreaded runs write records in input order. When false,
     /// records are written in completion order.
@@ -419,12 +419,14 @@ pub enum Decode {
     Stream,
     /// BGZF input, whose blocks inflate in parallel.
     Blocks,
+    /// CRAM input, whose containers decode in parallel.
+    Containers,
 }
 
-/// Returns the budget for `total` workers, which the two stages share. BGZF
-/// input decodes on a quarter of the budget, at least one, and plain gzip on
-/// one inflate thread; the rest renders. Uncompressed input decodes on the
-/// pool, which then holds the whole budget, as does a single worker.
+/// Returns the budget for `total` workers, which the two stages share. CRAM
+/// input decodes on half of the budget and BGZF input on a quarter, at least
+/// one each, and plain gzip on one inflate thread; the rest renders. Uncompressed input decodes on
+/// the pool, which then holds the whole budget, as does a single worker.
 pub fn thread_budget(total: usize, decode: Decode) -> ThreadBudget {
     let total = total.max(1);
     let taken = match decode {
@@ -432,6 +434,7 @@ pub fn thread_budget(total: usize, decode: Decode) -> ThreadBudget {
         _ if total == 1 => 0,
         Decode::Stream => 1,
         Decode::Blocks => (total / 4).max(1),
+        Decode::Containers => (total / 2).max(1),
     };
     ThreadBudget {
         decode: taken,
@@ -490,7 +493,15 @@ mod tests {
         assert_eq!(thread_budget(8, Decode::Stream), budget(1, 7));
         assert_eq!(thread_budget(2, Decode::Stream), budget(1, 1));
         assert_eq!(thread_budget(8, Decode::Inline), budget(0, 8));
-        for decode in [Decode::Inline, Decode::Stream, Decode::Blocks] {
+        assert_eq!(thread_budget(8, Decode::Containers), budget(4, 4));
+        assert_eq!(thread_budget(2, Decode::Containers), budget(1, 1));
+        assert_eq!(thread_budget(1, Decode::Containers), budget(0, 1));
+        for decode in [
+            Decode::Inline,
+            Decode::Stream,
+            Decode::Blocks,
+            Decode::Containers,
+        ] {
             assert_eq!(thread_budget(1, decode), budget(0, 1));
         }
     }

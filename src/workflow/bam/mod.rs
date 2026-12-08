@@ -17,10 +17,10 @@ use noodles_sam::{self as sam};
 use super::reject::{self, Reason, RejectItem};
 use super::{
     BAM_BATCH, BatchSink, Counters, KeyId, KeyedSinks, Parts, Rejection, Routing, Stats,
-    process_read_segments, run_bytes_parallel, run_parallel,
+    process_read_segments, run_bytes_parallel,
 };
 use crate::config::{Config, FastqTags, TagRemoval};
-use crate::io::bam::BamSink;
+use crate::io::bam::{BamSink, OutputCodec};
 use crate::io::fastq::{push_aux_field, push_mods_aux, push_record_body};
 use crate::mods;
 use crate::mods::reconstruct::IndexedMods;
@@ -155,8 +155,11 @@ fn run_bam_seq(
 /// pool and hands the raw record and its decoded form to `render`, which
 /// appends output items to the batch's per-key parts. The per-segment filter
 /// and counters are updated inside `render` by `process_read_segments`.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn run_bam_parallel<T, P, S, Render, Pack, WriteOne>(
     records: impl Iterator<Item = anyhow::Result<bam::Record>> + Send,
+    policy: super::BatchPolicy,
     cfg: &Config,
     sinks: &mut KeyedSinks<S>,
     render: Render,
@@ -172,9 +175,36 @@ where
     Pack: Fn(Vec<T>) -> io::Result<P> + Sync,
     WriteOne: Fn(&mut S, KeyId, &P) -> io::Result<()> + Send,
 {
-    run_parallel(
+    run_bam_parallel_reusing(
+        records, policy, cfg, sinks, render, pack, write_one, counters, drop,
+    )
+}
+
+/// `run_bam_parallel` with packed-buffer recycling on the writer thread.
+#[allow(clippy::too_many_arguments)]
+fn run_bam_parallel_reusing<T, P, S, Render, Pack, WriteOne, Recycle>(
+    records: impl Iterator<Item = anyhow::Result<bam::Record>> + Send,
+    policy: super::BatchPolicy,
+    cfg: &Config,
+    sinks: &mut KeyedSinks<S>,
+    render: Render,
+    pack: Pack,
+    write_one: WriteOne,
+    counters: &Arc<Counters>,
+    recycle: Recycle,
+) -> anyhow::Result<Stats>
+where
+    T: Send,
+    P: Send,
+    S: Send,
+    Render: Fn(bam::Record, &RecordBuf, &Config, &mut Parts<T>) -> anyhow::Result<()> + Sync,
+    Pack: Fn(Vec<T>) -> io::Result<P> + Sync,
+    WriteOne: Fn(&mut S, KeyId, &P) -> io::Result<()> + Send,
+    Recycle: Fn(P) + Send,
+{
+    super::run_parallel_reusing(
         records,
-        BAM_BATCH,
+        policy,
         |record: &bam::Record| record.sequence().len(),
         cfg,
         sinks,
@@ -186,32 +216,74 @@ where
         pack,
         write_one,
         counters,
+        Vec::new,
+        recycle,
     )
 }
 
-/// Compresses a batch of output records into BGZF blocks at the sink's level.
-/// The batch is encoded into memory, so an encoding error is a fault of the
-/// record, and the error of a raw record names its read.
+/// Returns the batch policy of a parallel run packing with `codec`.
+pub(super) fn batch_policy(codec: OutputCodec) -> super::BatchPolicy {
+    match codec {
+        OutputCodec::Bgzf(_) => BAM_BATCH,
+        OutputCodec::Cram => super::CRAM_BATCH,
+    }
+}
+
+thread_local! {
+    /// Per-thread BAM staging writer reused across parallel BGZF batches so
+    /// neither the record scratch buffer nor the uncompressed batch buffer is
+    /// reallocated on every batch.
+    static BAM_STAGING: std::cell::RefCell<bam::io::Writer<Vec<u8>>> =
+        std::cell::RefCell::new(bam::io::Writer::from(Vec::new()));
+}
+
+/// Packs a batch of output records into `out` for the sink: BGZF blocks at the
+/// sink's level, or CRAM containers. The batch is encoded into memory, so an
+/// encoding error is a fault of the record, and the error of a raw record names
+/// its read.
 fn pack_bam_blocks(
     header: &sam::Header,
-    level: u8,
+    codec: OutputCodec,
     records: Vec<BamOutputRecord>,
+    mut out: Vec<u8>,
 ) -> io::Result<Vec<u8>> {
-    let mut w = bam::io::Writer::from(Vec::new());
-    for rec in &records {
-        match rec {
-            BamOutputRecord::Raw(record) => w.write_record(header, record).map_err(|e| {
-                let name = crate::io::bam::display_name(record.name().map(AsRef::as_ref));
-                io::Error::new(e.kind(), format!("read {name}: {e}"))
-            })?,
-            BamOutputRecord::Built(bytes) => {
-                crate::io::bam::write_record_bytes(w.get_mut(), header, bytes)?;
-            },
-        }
+    out.clear();
+    match codec {
+        OutputCodec::Bgzf(level) => BAM_STAGING.with(|cell| {
+            let mut w = cell.borrow_mut();
+            w.get_mut().clear();
+            for rec in &records {
+                match rec {
+                    BamOutputRecord::Raw(record) => {
+                        w.write_record(header, record).map_err(|e| {
+                            let name =
+                                crate::io::bam::display_name(record.name().map(AsRef::as_ref));
+                            io::Error::new(e.kind(), format!("read {name}: {e}"))
+                        })?;
+                    },
+                    BamOutputRecord::Built(bytes) => {
+                        crate::io::bam::write_record_bytes(w.get_mut(), header, bytes)?;
+                    },
+                }
+            }
+            let staged = w.get_ref();
+            let want = staged.len() / 2 + 64;
+            if out.capacity() < want {
+                out.reserve(want - out.len());
+            }
+            crate::io::bgzf::encode(level, staged, &mut out)?;
+            Ok(out)
+        }),
+        OutputCodec::Cram => crate::io::cram::encode_batch_into(header, out, |encoder| {
+            for rec in &records {
+                match rec {
+                    BamOutputRecord::Raw(record) => encoder.push(record)?,
+                    BamOutputRecord::Built(bytes) => encoder.push_bytes(bytes)?,
+                }
+            }
+            Ok(())
+        }),
     }
-    let mut blocks = Vec::new();
-    crate::io::bgzf::encode(level, &w.into_inner(), &mut blocks)?;
-    Ok(blocks)
 }
 
 /// Runs the uBAM workflow on raw records from a production reader. Full-window
@@ -219,13 +291,14 @@ fn pack_bam_blocks(
 /// `RecordBuf`; any configuration that can alter sequence or tags is routed to
 /// `run_bam`, tag removal and `--targets` included, since a record that would
 /// otherwise pass through untouched still has to be rebuilt without the
-/// removed tags or with its target tag. `level` is the sinks' BGZF level,
-/// at which a parallel run compresses its blocks on the pool.
+/// removed tags or with its target tag. `codec` is how a parallel run packs
+/// its batches on the pool: BGZF blocks at the sinks' level, or CRAM
+/// containers.
 pub(crate) fn run_raw_bam(
     header: &sam::Header,
     records: impl Iterator<Item = anyhow::Result<bam::Record>> + Send,
     sinks: &mut KeyedSinks<BamSink>,
-    level: u8,
+    codec: OutputCodec,
     cfg: &Config,
     counters: &Arc<Counters>,
 ) -> anyhow::Result<Stats> {
@@ -236,34 +309,37 @@ pub(crate) fn run_raw_bam(
         && cfg.splitter.is_none()
         && cfg.remove_tags.is_empty();
     if !full_window {
-        return run_bam(header, records, sinks, level, cfg, counters);
+        return run_bam(header, records, sinks, codec, cfg, counters);
     }
     let sink = sinks.get(0)?;
     if cfg.threads <= 1 {
         run_raw_bam_full_window_seq(header, records, sink, cfg, counters)
     } else {
-        run_raw_bam_full_window_parallel(header, records, sink, level, cfg, counters)
+        run_raw_bam_full_window_parallel(header, records, sink, codec, cfg, counters)
     }
 }
 
 /// Runs the uBAM workflow: decodes, refuses aligned reads, trims, filters and
 /// reconstructs. Sequential for `cfg.threads <= 1`; otherwise renders on a
-/// rayon pool, compresses each key's records at `level` there, and drains the
+/// rayon pool, packs each key's records with `codec` there, and drains the
 /// blocks through `run_bam_parallel`'s bounded channel to the writer, in
 /// input order under `cfg.ordered` and in completion order otherwise.
 pub(crate) fn run_bam(
     header: &sam::Header,
     records: impl Iterator<Item = anyhow::Result<bam::Record>> + Send,
     sinks: &mut KeyedSinks<BamSink>,
-    level: u8,
+    codec: OutputCodec,
     cfg: &Config,
     counters: &Arc<Counters>,
 ) -> anyhow::Result<Stats> {
     if cfg.threads <= 1 {
         return run_bam_seq(header, records, sinks, cfg, counters);
     }
-    run_bam_parallel(
+    let policy = batch_policy(codec);
+    let pool = super::BufferPool::new(super::render_pool_size(cfg) + 1);
+    run_bam_parallel_reusing(
         records,
+        policy,
         cfg,
         sinks,
         // Render: the survivors of one record, each in the part of its key.
@@ -284,11 +360,12 @@ pub(crate) fn run_bam(
             }
             Ok(())
         },
-        // Pack: encode and compress the batch on the pool.
-        |records| pack_bam_blocks(header, level, records),
+        // Pack: encode and compress the batch on the pool into a recycled buffer.
+        |records| pack_bam_blocks(header, codec, records, pool.take()),
         // Write: the compressed blocks, on the writer thread.
         |sink, _key, blocks: &Vec<u8>| sink.write_blocks(blocks),
         counters,
+        |blocks| pool.put(blocks),
     )
 }
 

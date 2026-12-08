@@ -13,7 +13,7 @@
 
 </div>
 
-whittle filters, trims, and splits Oxford Nanopore and PacBio reads in FASTQ, compressed FASTQ, and unaligned BAM (uBAM). Unaligned BAM carries per-read tags that are indexed by base position: base-modification calls (`MM`, `ML`, `MN`), per-base kinetics, and the ONT move table (`mv`, `ns`, `ts`). whittle rewrites these tags on every trim and split, so each output read stays consistent with its sequence.
+whittle filters, trims, and splits Oxford Nanopore and PacBio reads in FASTQ, compressed FASTQ, unaligned BAM (uBAM), and unaligned CRAM. Unaligned BAM carries per-read tags that are indexed by base position: base-modification calls (`MM`, `ML`, `MN`), per-base kinetics, and the ONT move table (`mv`, `ns`, `ts`). whittle rewrites these tags on every trim and split, so each output read stays consistent with its sequence.
 
 ## Features
 
@@ -24,7 +24,7 @@ whittle filters, trims, and splits Oxford Nanopore and PacBio reads in FASTQ, co
 - **Rejected output.** `--rejected-output` writes every dropped read and segment to a second file with a `wr:Z` tag naming the reason.
 - **Quality trimming.** End trimming to a threshold, best-segment extraction, or splitting at consecutive low-quality bases. Every segment is filtered on its own.
 - **Tagged FASTQ.** FASTQ whose headers carry SAM aux tags (`samtools fastq -T MM,ML,MN`) is trimmed with the same tag rewriting as uBAM: `MM`/`ML`/`MN` are rebuilt and per-base arrays sliced for every output segment.
-- **Formats.** FASTQ, gzip and BGZF FASTQ, and unaligned BAM as input; the same, plus BAM-to-FASTQ, as output. Formats are detected from the path or the stream, including on stdin. A directory of files is merged in one run.
+- **Formats.** FASTQ, gzip and BGZF FASTQ, unaligned BAM, and unaligned CRAM as input; the same as output, with BAM and CRAM converting to each other and to FASTQ. CRAM needs no reference. Formats are detected from the path or the stream, including on stdin. A directory of files is merged in one run.
 - **Pipeline integration.** `--summary-json` writes the resolved settings and all counters as JSON. `--preserve-order` keeps the input order under multithreading. Malformed tags are counted and reported rather than fatal.
 - **Performance.** Multithreaded trimming, encoding, and decoding; `-t N` uses about N cores. Adapter search is SIMD bit-parallel ([sassy](https://github.com/RagnarGrootKoerkamp/sassy)). BAM and BGZF I/O use `noodles` with `libdeflate`. No `htslib` is required at build or run time.
 
@@ -44,7 +44,7 @@ crates.io. The adapter search requires AVX2 on x86-64, and `cargo install` does 
 RUSTFLAGS="-C target-cpu=x86-64-v3" cargo install whittle
 ```
 
-From source (Rust 1.91 or newer):
+From source (Rust 1.99 or newer):
 
 ```bash
 git clone https://github.com/erdikilic/whittle
@@ -218,12 +218,13 @@ against each final interval ([docs/tags.md](docs/tags.md)).
 
 ## Formats
 
-| input \ output | FASTQ | FASTQ.gz | FASTQ.bgz | BAM |
-|---|:---:|:---:|:---:|:---:|
-| FASTQ, FASTQ.gz, FASTQ.bgz | yes | yes | yes | no |
-| unaligned BAM | yes | yes | yes | yes |
+| input \ output | FASTQ | FASTQ.gz | FASTQ.bgz | BAM | CRAM |
+|---|:---:|:---:|:---:|:---:|:---:|
+| FASTQ, FASTQ.gz, FASTQ.bgz | yes | yes | yes | no | no |
+| unaligned BAM | yes | yes | yes | yes | yes |
+| unaligned CRAM | yes | yes | yes | yes | yes |
 
-Formats are taken from the path extension, a stream sniff, or `--input-format`/`--output-format`. FASTQ-to-BAM is not supported, since a FASTQ read carries no header from which to build a BAM record.
+Formats are taken from the path extension, a stream sniff, or `--input-format`/`--output-format`. FASTQ-to-BAM and FASTQ-to-CRAM are not supported, since a FASTQ read carries no header from which to build a record. CRAM output is CRAM 3.0 with rANS codecs and needs no reference ([docs/cli.md](docs/cli.md#cram)).
 
 ## Documentation
 
@@ -237,10 +238,10 @@ Formats are taken from the path extension, a stream sniff, or `--input-format`/`
 
 ## Limitations
 
-- **Unaligned BAM only.** Aligned records are refused; there is no CIGAR or POS adjustment for mapped reads.
-- **No FASTQ-to-BAM.** BAM-to-FASTQ is supported.
+- **Unaligned BAM and CRAM only.** Aligned records are refused; there is no CIGAR or POS adjustment for mapped reads.
+- **No FASTQ-to-BAM or FASTQ-to-CRAM.** BAM- and CRAM-to-FASTQ are supported.
 - **`--min-length` applies after trimming**, per output segment, not to the raw read.
-- **BAM folder output requires matching read groups.** Conflicting definitions are rejected.
+- **BAM and CRAM folder output requires matching read groups.** Conflicting definitions are rejected.
 - **Signal rewriting requires model direction.** `--update-moves` uses a DNA or RNA `basecall_model` in the BAM read-group description, or the model a dorado read-group id names (`<run_id>_<model>`), which is all tagged FASTQ input carries.
 - **One quality-trim method per run.** `--quality-trim` takes one method; `-H`/`-T` combine with any of them.
 

@@ -3,6 +3,7 @@
 pub mod bam;
 pub mod bgzf;
 pub mod counting;
+pub mod cram;
 pub mod dir;
 pub mod fastq;
 pub mod tagged;
@@ -23,17 +24,20 @@ pub enum Format {
     FastqBgzf,
     /// Unaligned BAM.
     Bam,
+    /// Unaligned CRAM.
+    Cram,
 }
 
 impl Format {
     /// Returns the human-facing label used in log and summary output: `FASTQ`,
-    /// `FASTQ.gz`, `FASTQ.bgz`, `BAM`.
+    /// `FASTQ.gz`, `FASTQ.bgz`, `BAM`, `CRAM`.
     pub fn label(&self) -> &'static str {
         match self {
             Format::Fastq => "FASTQ",
             Format::FastqGz => "FASTQ.gz",
             Format::FastqBgzf => "FASTQ.bgz",
             Format::Bam => "BAM",
+            Format::Cram => "CRAM",
         }
     }
 
@@ -45,24 +49,32 @@ impl Format {
             Format::FastqGz => "fastq-gz",
             Format::FastqBgzf => "fastq-bgz",
             Format::Bam => "bam",
+            Format::Cram => "cram",
         }
     }
 
     /// Returns the coarse format family that decides whether an (in, out) pair
     /// reads as a conversion in the startup banner's operation line: the
     /// FASTQ variants collapse to the `FASTQ` family (a `Fastq` to `FastqGz`
-    /// run is a compression change, not a format conversion), while `Bam` is
-    /// its own family.
+    /// run is a compression change, not a format conversion), while `Bam` and
+    /// `Cram` are families of their own.
     pub fn family(&self) -> &'static str {
         match self {
             Format::Fastq | Format::FastqGz | Format::FastqBgzf => "FASTQ",
             Format::Bam => "BAM",
+            Format::Cram => "CRAM",
         }
+    }
+
+    /// Returns true for the SAM-family formats, BAM and CRAM, which carry
+    /// records with a header and are read and written by the BAM workflow.
+    pub fn is_alignment(&self) -> bool {
+        matches!(self, Format::Bam | Format::Cram)
     }
 }
 
 /// Detects the format from the file extension: `.fastq`/`.fq`, their `.gz`
-/// variants, a bare `.gz`, `.bgz`/`.bgzf`, and `.bam`.
+/// variants, a bare `.gz`, `.bgz`/`.bgzf`, `.bam` and `.cram`.
 pub fn from_extension(path: &Path) -> Option<Format> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     // Any trailing `.gz` is gzip-compressed FASTQ (the only gzip format handled),
@@ -75,18 +87,23 @@ pub fn from_extension(path: &Path) -> Option<Format> {
         Some(Format::Fastq)
     } else if name.ends_with(".bam") {
         Some(Format::Bam)
+    } else if name.ends_with(".cram") {
+        Some(Format::Cram)
     } else {
         None
     }
 }
 
 /// Detects the input format from the first bytes of a stream whose extension
-/// does not decide it, or stdin: gzip magic is gzipped FASTQ and `@` is FASTQ,
+/// does not decide it, or stdin: the `CRAM` magic is CRAM, gzip magic is
+/// gzipped FASTQ and `@` is FASTQ,
 /// except for the `@HD` and `@SQ` lines that open SAM text. The caller has
 /// already ruled out a BGZF header, which BAM and BGZF FASTQ share; only the
 /// decoded first block tells them apart (`detect_bgzf_block`).
 pub fn detect_input(sniff: &[u8]) -> anyhow::Result<Format> {
-    if sniff.starts_with(&[0x1f, 0x8b]) {
+    if cram::is_cram(sniff) {
+        Ok(Format::Cram)
+    } else if sniff.starts_with(&[0x1f, 0x8b]) {
         Ok(Format::FastqGz)
     } else if sniff.starts_with(b"BAM\x01") {
         // A bare (non-BGZF) BAM stream cannot be read: the reader always wraps
@@ -103,7 +120,7 @@ pub fn detect_input(sniff: &[u8]) -> anyhow::Result<Format> {
     } else if sniff.first() == Some(&b'@') {
         Ok(Format::Fastq)
     } else {
-        anyhow::bail!("the input starts with neither '@' (FASTQ) nor gzip or BGZF magic")
+        anyhow::bail!("the input starts with neither '@' (FASTQ) nor gzip, BGZF or CRAM magic")
     }
 }
 

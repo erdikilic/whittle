@@ -9,7 +9,7 @@ use super::*;
 pub(super) fn parent_read_id(src: &RecordBuf) -> Vec<u8> {
     match src.data().get(&Tag::new(b'p', b'i')) {
         Some(Value::String(s)) => s.to_vec(),
-        _ => src.name().map(|n| n.to_vec()).unwrap_or_default(),
+        _ => src.name().map_or_default(|n| n.to_vec()),
     }
 }
 

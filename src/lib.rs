@@ -172,6 +172,7 @@ fn run_single(cfg: &mut Config, obs: &mut obs::ProgressHandle) -> anyhow::Result
         cfg,
         match in_fmt {
             Format::FastqBgzf | Format::Bam => config::Decode::Blocks,
+            Format::Cram => config::Decode::Containers,
             Format::FastqGz => config::Decode::Stream,
             Format::Fastq => config::Decode::Inline,
         },
@@ -230,6 +231,14 @@ fn run_folder(dir: &Path, cfg: &mut Config, obs: &mut obs::ProgressHandle) -> an
     guard_split_outputs(cfg, &paths)?;
     let family_fmt = match family {
         io::dir::Family::Fastq => Format::Fastq,
+        // A folder of CRAM files only reads, and by default writes, as CRAM.
+        io::dir::Family::Bam
+            if paths
+                .iter()
+                .all(|p| io::from_extension(p) == Some(Format::Cram)) =>
+        {
+            Format::Cram
+        },
         io::dir::Family::Bam => Format::Bam,
     };
     let out_fmt = cfg
@@ -242,8 +251,15 @@ fn run_folder(dir: &Path, cfg: &mut Config, obs: &mut obs::ProgressHandle) -> an
     // A `.gz` member is BGZF when its first block header says so. Members are
     // read one at a time, so a plain gzip member inflates on one of the
     // decode workers BGZF members take.
-    let decode = if family_fmt == Format::Bam {
-        config::Decode::Blocks
+    let decode = if family_fmt.is_alignment() {
+        if paths
+            .iter()
+            .any(|p| io::from_extension(p) == Some(Format::Cram))
+        {
+            config::Decode::Containers
+        } else {
+            config::Decode::Blocks
+        }
     } else {
         paths
             .iter()
@@ -437,9 +453,9 @@ impl Session {
         let parallel = cfg.threads > 1;
         let level = cfg.compression_level;
         match (in_fmt, out_fmt) {
-            (Format::Bam, Format::Bam) => {
+            (Format::Bam | Format::Cram, Format::Bam | Format::Cram) => {
                 note_tags_ignored(cfg, in_fmt, out_fmt);
-                let (header, records) = self.bam_reader(source, true)?;
+                let (header, records) = self.bam_reader(source, in_fmt, true)?;
                 let mut out_header = io::bam::provenance_header(
                     header,
                     cfg.threads <= 1 || cfg.ordered,
@@ -461,13 +477,22 @@ impl Session {
                 io::bam::merge_trim_mode(&mut out_header, cfg.trim_classes);
                 let header = out_header.clone();
                 let mut sinks = output_sinks(cfg, protected, move |path, capacity| {
-                    io::bam::writer_with_capacity(path, &header, parallel, level, capacity)
+                    if out_fmt == Format::Cram {
+                        io::bam::cram_writer_with_capacity(path, &header, capacity)
+                    } else {
+                        io::bam::writer_with_capacity(path, &header, parallel, level, capacity)
+                    }
                 })?;
+                let codec = if out_fmt == Format::Cram {
+                    io::bam::OutputCodec::Cram
+                } else {
+                    io::bam::OutputCodec::Bgzf(level)
+                };
                 let stats = workflow::run_raw_bam(
                     &out_header,
                     records,
                     &mut sinks,
-                    level,
+                    codec,
                     cfg,
                     &self.counters,
                 )?;
@@ -481,8 +506,8 @@ impl Session {
                 finish_rejects(rejects)?;
                 self.finish(obs, &stats, cfg)
             },
-            (Format::Bam, Format::Fastq | Format::FastqGz | Format::FastqBgzf) => {
-                let (header, records) = self.bam_reader(source, false)?;
+            (Format::Bam | Format::Cram, Format::Fastq | Format::FastqGz | Format::FastqBgzf) => {
+                let (header, records) = self.bam_reader(source, in_fmt, false)?;
                 let rejects = self.start_rejects(cfg, out_fmt, None)?;
                 let records = self.tag_filtered_bam(cfg, records, out_fmt);
                 let Some(records) = settle(
@@ -513,8 +538,8 @@ impl Session {
                 finish_rejects(rejects)?;
                 self.finish(obs, &stats, cfg)
             },
-            (Format::Fastq | Format::FastqGz | Format::FastqBgzf, Format::Bam) => {
-                anyhow::bail!("FASTQ-to-BAM conversion is not supported")
+            (Format::Fastq | Format::FastqGz | Format::FastqBgzf, Format::Bam | Format::Cram) => {
+                anyhow::bail!("FASTQ-to-{} conversion is not supported", out_fmt.label())
             },
             (Format::Fastq | Format::FastqGz | Format::FastqBgzf, _) => {
                 let rejects = self.start_rejects(cfg, out_fmt, None)?;
@@ -613,17 +638,22 @@ impl Session {
         }
     }
 
-    /// Opens the BAM record stream. A stdin BAM's sniffed bytes are chained back
-    /// into the stream, so it is read as is rather than reopened. Only the
+    /// Opens the BAM record stream of BAM or CRAM input (`in_fmt`). A stdin
+    /// stream's sniffed bytes are chained back into it, so it is read as is
+    /// rather than reopened. Only the
     /// first file of a folder contributes its header, so `check_read_groups`
     /// asks the folder reader to reject incompatible read-group definitions;
     /// BAM output only, since FASTQ output writes no header.
     fn bam_reader(
         &self,
         source: Source,
+        in_fmt: Format,
         check_read_groups: bool,
     ) -> anyhow::Result<(noodles_sam::Header, io::bam::RawRecordIter)> {
         match source {
+            Source::Stream(src) if in_fmt == Format::Cram => {
+                io::cram::reader_from(src, self.budget.decode)
+            },
             Source::Stream(src) => io::bam::reader_from(src, self.budget.decode),
             Source::Folder(paths) => io::dir::bam_reader(
                 &paths,
@@ -657,7 +687,7 @@ impl Session {
                 if !counters.wants_rejects() {
                     return Ok(());
                 }
-                let item = if out_fmt == Format::Bam {
+                let item = if out_fmt.is_alignment() {
                     workflow::bam::tag_filtered_bam(rec, &counters)?
                 } else {
                     workflow::bam::tag_filtered_bam_fastq(rec, &cfg, &counters)?
@@ -777,7 +807,9 @@ impl Session {
                     Format::Fastq => io::fastq::reader_from(src, false, false),
                     Format::FastqGz => io::fastq::reader_from(src, true, threaded),
                     Format::FastqBgzf => io::fastq::reader_from_bgzf(src, self.budget.decode),
-                    Format::Bam => unreachable!("BAM input is dispatched to bam_reader"),
+                    Format::Bam | Format::Cram => {
+                        unreachable!("BAM and CRAM input is dispatched to bam_reader")
+                    },
                 };
                 // Errors name the input file; stdin has no name to give.
                 match input {
@@ -1147,7 +1179,7 @@ const NO_OP_WARNING: &str =
     "No trimming or filtering options set; output will mostly mirror the input";
 
 /// Warns when `--fastq-tags` was set to a non-default value (`none` or an
-/// explicit list) on a path other than FASTQ output from BAM or tagged FASTQ
+/// explicit list) on a path other than FASTQ output from BAM, CRAM or tagged FASTQ
 /// input, where it has no effect. An explicit `all` equals the default and is
 /// silent.
 fn note_tags_ignored(cfg: &Config, in_fmt: Format, out_fmt: Format) {
@@ -1155,7 +1187,7 @@ fn note_tags_ignored(cfg: &Config, in_fmt: Format, out_fmt: Format) {
         tracing::warn!(
             input = in_fmt.label(),
             output = out_fmt.label(),
-            "--fastq-tags applies only to FASTQ output from BAM or tagged FASTQ input and is \
+            "--fastq-tags applies only to FASTQ output from BAM, CRAM or tagged FASTQ input and is \
              ignored"
         );
     }

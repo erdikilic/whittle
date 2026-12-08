@@ -26,8 +26,8 @@ struct Cli {
     /// Print version information and exit.
     #[arg(long, action = clap::ArgAction::Version, help_heading = "Setup")]
     version: Option<bool>,
-    /// Input FASTQ-family file, unaligned BAM, or directory; - means stdin.
-    /// Defaults to stdin.
+    /// Input FASTQ-family file, unaligned BAM or CRAM, or directory; - means
+    /// stdin. Defaults to stdin.
     #[arg(short = 'i', long, value_name = "PATH", help_heading = "Setup")]
     input: Option<PathBuf>,
     /// Output file, whose extension selects the format; - means stdout.
@@ -67,7 +67,7 @@ struct Cli {
     /// less memory but is not reproducible between runs.
     #[arg(long = "preserve-order", help_heading = "Setup")]
     ordered: bool,
-    /// Aux tags written into FASTQ headers on BAM or tagged FASTQ input: all,
+    /// Aux tags written into FASTQ headers on BAM, CRAM or tagged FASTQ input: all,
     /// none, or a list such as MM,ML,RG.
     #[arg(
         long,
@@ -77,8 +77,8 @@ struct Cli {
     )]
     fastq_tags: String,
     /// BGZF compression level (0-9) for BAM, .bgz and .gz output. Lower levels
-    /// are faster and produce larger files. Ignored for plain FASTQ. Defaults
-    /// to 4 for .gz and 6 for .bgz and BAM.
+    /// are faster and produce larger files. Ignored for plain FASTQ and CRAM.
+    /// Defaults to 4 for .gz and 6 for .bgz and BAM.
     // libdeflate accepts up to 12; the cap is the conventional gzip 0-9.
     #[arg(
         short = 'c',
@@ -158,7 +158,7 @@ struct Cli {
     /// Keep only reads whose aux tags satisfy EXPR, a samtools-style
     /// expression over [tag] values, for example '[er]!="unblock_mux_change"'
     /// or '[qs]>=10 && [dx]==1'. Repeatable; every expression must hold.
-    /// Applied before adapter discovery and trimming. BAM or tagged FASTQ
+    /// Applied before adapter discovery and trimming. BAM, CRAM or tagged FASTQ
     /// input.
     #[arg(long = "tag-filter", value_name = "EXPR", help_heading = "Filtering")]
     tag_filter: Vec<String>,
@@ -238,15 +238,15 @@ struct Cli {
     quality_end_cutoff: Option<u8>,
     /// Keep the ONT move table consistent through trimming (slice mv, update
     /// ts, ns, sp, pi and the poly-A tags) for signal-aware tools such as
-    /// Remora and Clair3 v2, instead of dropping them. BAM or tagged FASTQ
+    /// Remora and Clair3 v2, instead of dropping them. BAM, CRAM or tagged FASTQ
     /// input; the DNA or RNA basecall model comes from the read-group
     /// description or a dorado read-group id in RG.
     #[arg(long = "update-moves", help_heading = "Tags")]
     update_moves: bool,
     /// Remove aux tags from every output record. Comma-separated and
     /// repeatable; an item is a two-character tag or a group: kinetics (ip pw
-    /// fi fp ri rp sa sm sx), mods (MM ML MN), moves (mv ts ns sp pi). BAM or
-    /// tagged FASTQ input.
+    /// fi fp ri rp sa sm sx), mods (MM ML MN), moves (mv ts ns sp pi). BAM,
+    /// CRAM or tagged FASTQ input.
     #[arg(long, value_name = "TAGS", help_heading = "Tags")]
     remove_tag: Vec<String>,
 
@@ -397,7 +397,8 @@ Examples:
   whittle -i reads.bam -o trimmed.bam --adapter-discover -l 500
   whittle -i 16s.fastq.gz -o trimmed.fastq.gz --adapter-preset mab114
   samtools fastq -T MM,ML,MN reads.bam | whittle -o trimmed.fastq.gz -H 10 -T 10
-  whittle -i reads.bam -o reads.fastq.gz --quiet --summary-json qc.json";
+  whittle -i reads.bam -o reads.fastq.gz --quiet --summary-json qc.json
+  whittle -i reads.cram -o trimmed.cram --adapter-preset lsk114 -l 500";
 
 /// The default `--adapter-error-rate`.
 const DEFAULT_ADAPTER_ERROR_RATE: f64 = 0.2;

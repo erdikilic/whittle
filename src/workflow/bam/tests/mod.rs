@@ -271,7 +271,7 @@ fn string_value(s: &[u8]) -> Option<Value> {
 }
 
 fn name_of(rec: &RecordBuf) -> Vec<u8> {
-    rec.name().map(|n| n.to_vec()).unwrap_or_default()
+    rec.name().map_or_default(|n| n.to_vec())
 }
 
 /// Splits at a low-quality base and carries every tag.
@@ -306,7 +306,7 @@ fn bam2bam(recs: Vec<RecordBuf>, cfg: &Config) -> (Stats, Vec<RecordBuf>) {
         &header,
         recs.iter().map(|r| Ok(raw_record(r))),
         &mut sinks,
-        6,
+        OutputCodec::Bgzf(6),
         cfg,
         &Arc::new(Counters::default()),
     )

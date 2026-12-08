@@ -2,7 +2,7 @@
 
 ## Building and testing
 
-whittle needs Rust 1.91 or newer; `rust-toolchain.toml` pins the exact stable the
+whittle needs Rust 1.99 or newer; `rust-toolchain.toml` pins the exact stable the
 project builds with.
 
 ```bash

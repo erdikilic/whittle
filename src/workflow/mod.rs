@@ -93,6 +93,14 @@ pub(crate) const BAM_BATCH: BatchPolicy = BatchPolicy {
     queue_per_worker: 1,
 };
 
+/// BAM batches packed into CRAM containers: CRAM compresses each data series
+/// per container, so a batch holds up to 1024 records or 4 Mb.
+pub(crate) const CRAM_BATCH: BatchPolicy = BatchPolicy {
+    target_weight: 4 * 1024 * 1024,
+    max_items: 1024,
+    queue_per_worker: 1,
+};
+
 /// Groups an iterator's items into batches bounded by a weight sum and an item
 /// count.
 pub(crate) struct Batches<I, F> {
@@ -351,6 +359,7 @@ where
 /// key, opened through `sinks` on first use. The read-level counters are
 /// updated inside `render` by `process_read_segments`; this driver counts
 /// input reads and bases only.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_parallel<R, T, P, S, Weight, Render, Pack, WriteOne>(
     records: impl Iterator<Item = anyhow::Result<R>> + Send,
@@ -392,7 +401,7 @@ where
 /// a buffer from `fresh`, and the writer hands every packed part it has
 /// written to `recycle`.
 #[allow(clippy::too_many_arguments)]
-fn run_parallel_reusing<R, T, P, S, Weight, Render, Pack, WriteOne, Fresh, Recycle>(
+pub(crate) fn run_parallel_reusing<R, T, P, S, Weight, Render, Pack, WriteOne, Fresh, Recycle>(
     records: impl Iterator<Item = anyhow::Result<R>> + Send,
     policy: BatchPolicy,
     weight: Weight,

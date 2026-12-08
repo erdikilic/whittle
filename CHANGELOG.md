@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- CRAM input and output. Unaligned CRAM is read and written in every pairing
+  BAM supports: CRAM to CRAM, BAM or FASTQ, and BAM to CRAM, from a `.cram`
+  path, the `CRAM` magic of a stream (stdin included) or `cram` as the format
+  flag. Output is CRAM 3.0 with rANS 4x8 codecs and needs no reference.
+  Containers are decoded and encoded on the worker pool, and CRAM input is
+  decoded by half of the workers. As under samtools, an unmapped record reads
+  back with MAPQ 0 and `RG` follows the other tags. Aligned CRAM is refused.
+
+### Changed
+- The minimum supported Rust version is 1.99, which noodles-cram requires.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added

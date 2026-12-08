@@ -156,7 +156,7 @@ pub(super) fn window_edit<'a>(
 
     let platform = platform(src);
     let name = (trimmed || split).then(|| {
-        let name: &[u8] = src.name().map(AsRef::as_ref).unwrap_or_default();
+        let name: &[u8] = src.name().map_or_default(AsRef::as_ref);
         let coords = query_span(src).map(|(qs0, _)| window_coords(qs0, start, end));
         segment_name(platform, name, window, coords)
     });

@@ -17,14 +17,14 @@ use crate::workflow::Counters;
 pub enum Family {
     /// FASTQ, gzip FASTQ and BGZF FASTQ.
     Fastq,
-    /// BAM.
+    /// BAM and CRAM.
     Bam,
 }
 
 /// Classifies a directory's immediate children into a single read-file family and a
 /// path list in natural name order. Non-read files, hidden files (a leading `.`,
 /// which covers macOS `._` AppleDouble sidecars) and subdirectories are ignored.
-/// Errors if the folder mixes FASTQ and BAM, or holds no read files.
+/// Errors if the folder mixes FASTQ and BAM/CRAM, or holds no read files.
 ///
 /// An `output` naming a read file inside the directory is a hard error: a real
 /// input is indistinguishable from a stale prior output, and merging over either
@@ -43,7 +43,7 @@ pub fn classify(dir: &Path, output: Option<&Path>) -> anyhow::Result<(Family, Ve
         let format = from_extension(&path);
         if matches!(
             format,
-            Some(Format::Fastq | Format::FastqGz | Format::FastqBgzf | Format::Bam)
+            Some(Format::Fastq | Format::FastqGz | Format::FastqBgzf | Format::Bam | Format::Cram)
         ) && output.is_some_and(|o| crate::guards::same_path(&path, o))
         {
             anyhow::bail!(
@@ -57,7 +57,7 @@ pub fn classify(dir: &Path, output: Option<&Path>) -> anyhow::Result<(Family, Ve
         }
         match format {
             Some(Format::Fastq | Format::FastqGz | Format::FastqBgzf) => fastq.push(path),
-            Some(Format::Bam) => bam.push(path),
+            Some(Format::Bam | Format::Cram) => bam.push(path),
             None => {}, // ignore non-read files
         }
     }
@@ -66,11 +66,11 @@ pub fn classify(dir: &Path, output: Option<&Path>) -> anyhow::Result<(Family, Ve
         (false, true) => (Family::Fastq, fastq),
         (true, false) => (Family::Bam, bam),
         (true, true) => anyhow::bail!(
-            "no FASTQ or BAM read files found in directory {}",
+            "no FASTQ or BAM/CRAM read files found in directory {}",
             dir.display()
         ),
         (false, false) => anyhow::bail!(
-            "directory {} mixes FASTQ ({}) and BAM ({}) files; a folder must be \
+            "directory {} mixes FASTQ ({}) and BAM/CRAM ({}) files; a folder must be \
              one format to merge into a single output",
             dir.display(),
             fastq.len(),
@@ -170,7 +170,9 @@ pub fn fastq_records(
                     Format::FastqBgzf => crate::io::fastq::reader_from_bgzf(inner, bgzf_workers),
                     Format::FastqGz => crate::io::fastq::reader_from(inner, true, inflate_thread),
                     Format::Fastq => crate::io::fastq::reader_from(inner, false, false),
-                    Format::Bam => unreachable!("`classify` admits no BAM into a FASTQ folder"),
+                    Format::Bam | Format::Cram => {
+                        unreachable!("`classify` admits no BAM or CRAM into a FASTQ folder")
+                    },
                 })
             });
             // Errors name the member file they arose in.
@@ -217,8 +219,12 @@ pub fn bam_reader(
         move |p: &Path, counters: Arc<Counters>| -> anyhow::Result<(sam::Header, BamRecordIter)> {
             let f = std::fs::File::open(p).with_context(|| format!("opening {}", p.display()))?;
             let inner = Box::new(crate::io::counting::CountingReader::new(f, counters));
-            let (header, records) = crate::io::bam::reader_from(inner, workers)
-                .with_context(|| format!("reading {}", p.display()))?;
+            let opened = if from_extension(p) == Some(Format::Cram) {
+                crate::io::cram::reader_from(inner, workers)
+            } else {
+                crate::io::bam::reader_from(inner, workers)
+            };
+            let (header, records) = opened.with_context(|| format!("reading {}", p.display()))?;
             let path = p.to_path_buf();
             let records: BamRecordIter = Box::new(
                 records.map(move |r| r.with_context(|| format!("reading {}", path.display()))),
@@ -234,8 +240,8 @@ pub fn bam_reader(
             Ok((hdr, recs)) => {
                 if check_read_groups && hdr.read_groups() != &first_read_groups {
                     return Box::new(std::iter::once(Err(anyhow::anyhow!(
-                        "incompatible @RG definitions in {} and {}; BAM folder output requires \
-                         identical read groups",
+                        "incompatible @RG definitions in {} and {}; BAM and CRAM folder output \
+                         requires identical read groups",
                         first_path.display(),
                         p.display()
                     ))));

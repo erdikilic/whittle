@@ -57,7 +57,7 @@ fn qual_seq_length_mismatch_errors_without_panicking() {
         &header,
         [Ok(raw_record(&rec))].into_iter(),
         &mut sinks,
-        6,
+        OutputCodec::Bgzf(6),
         &cfg,
         &Arc::new(Counters::default()),
     );
@@ -211,7 +211,7 @@ fn malformed_mod_block_is_removed_and_counted_on_bam_output() {
                 &header,
                 [Ok(raw_record(&rec))].into_iter(),
                 &mut sinks,
-                6,
+                OutputCodec::Bgzf(6),
                 &cfg,
                 &counters,
             )

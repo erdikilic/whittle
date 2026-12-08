@@ -155,6 +155,20 @@ impl RejectWriter {
                     )?
                 }
             },
+            Format::Cram => {
+                let header = header.expect("CRAM rejected output is given its header");
+                let sink = crate::io::bam::cram_writer_with_capacity(Some(path), &header, 1 << 20)?;
+                spawn_writer(
+                    rx,
+                    sink,
+                    move |sink, item| match item {
+                        RejectItem::Bam(rec) => Ok(sink.write_record_bytes(&header, &rec)?),
+                        _ => anyhow::bail!("a FASTQ record reached the CRAM rejected output"),
+                    },
+                    crate::io::bam::BamSink::finish,
+                    fail,
+                )?
+            },
             Format::FastqGz | Format::FastqBgzf if workers > 1 => spawn_writer(
                 rx,
                 parallel_bgzf(path, level, workers)?,
@@ -248,10 +262,10 @@ fn finish_parallel_bgzf(sink: ParallelWriter<BufWriter<File>>) -> anyhow::Result
 /// the main output's format family.
 pub(crate) fn resolve_format(path: &Path, out_fmt: Format) -> anyhow::Result<Format> {
     let format = crate::io::resolve_output(Some(path), out_fmt);
-    if format.family() != out_fmt.family() {
+    if format.family() != out_fmt.family() && !(format.is_alignment() && out_fmt.is_alignment()) {
         anyhow::bail!(
             "--rejected-output {} is {} but the output is {}; rejected records are written in the \
-             output's format family",
+             output's format family (BAM and CRAM count as one)",
             path.display(),
             format.family(),
             out_fmt.family()

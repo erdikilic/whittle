@@ -18,7 +18,7 @@ pub(crate) fn binary_to_terminal(
         && stdout_is_tty
         && matches!(
             fmt,
-            io::Format::Bam | io::Format::FastqGz | io::Format::FastqBgzf
+            io::Format::Bam | io::Format::Cram | io::Format::FastqGz | io::Format::FastqBgzf
         )
 }
 
@@ -33,6 +33,7 @@ pub(crate) fn guard_stdout_binary(cfg: &Config, out_fmt: io::Format) -> anyhow::
     if binary_to_terminal(cfg.io.output.is_none(), out_fmt, stdout_is_tty) {
         let ext = match out_fmt {
             io::Format::Bam => "bam",
+            io::Format::Cram => "cram",
             io::Format::FastqGz => "fastq.gz",
             io::Format::FastqBgzf => "fastq.bgz",
             io::Format::Fastq => "fastq", // unreachable: binary_to_terminal excludes plain FASTQ
@@ -46,16 +47,17 @@ pub(crate) fn guard_stdout_binary(cfg: &Config, out_fmt: io::Format) -> anyhow::
     Ok(())
 }
 
-/// Rejects FASTQ input with BAM output: a FASTQ read carries no header from
-/// which a BAM record could be built. `cli::parse` applies this to the formats
+/// Rejects FASTQ input with BAM or CRAM output: a FASTQ read carries no header
+/// from which a BAM or CRAM record could be built. `cli::parse` applies this to the formats
 /// an explicit flag or a known extension names, and `run` applies it again
 /// once detection has classified a stream or a directory, before any output is
 /// announced or created.
 pub(crate) fn guard_fastq_to_bam(in_fmt: io::Format, out_fmt: io::Format) -> anyhow::Result<()> {
-    if in_fmt != io::Format::Bam && out_fmt == io::Format::Bam {
+    if !in_fmt.is_alignment() && out_fmt.is_alignment() {
+        let out = out_fmt.label();
         anyhow::bail!(
-            "FASTQ-to-BAM conversion is not supported (a FASTQ read carries no header for a BAM \
-             record); write FASTQ output, or import with samtools import"
+            "FASTQ-to-{out} conversion is not supported (a FASTQ read carries no header for a \
+             {out} record); write FASTQ output, or import with samtools import"
         );
     }
     Ok(())
@@ -71,24 +73,24 @@ pub(crate) fn guard_tag_flags(
     in_fmt: io::Format,
     tagged: bool,
 ) -> anyhow::Result<()> {
-    if in_fmt == io::Format::Bam || tagged {
+    if in_fmt.is_alignment() || tagged {
         return Ok(());
     }
     let got = format!("{} without header tags", in_fmt.label());
     if !cfg.tag_filters.is_empty() {
         anyhow::bail!(
-            "--tag-filter reads aux tags and requires BAM or tagged FASTQ input (got {got})"
+            "--tag-filter reads aux tags and requires BAM, CRAM or tagged FASTQ input (got {got})"
         );
     }
     if !cfg.remove_tags.is_empty() {
         anyhow::bail!(
-            "--remove-tag removes aux tags and requires BAM or tagged FASTQ input (got {got})"
+            "--remove-tag removes aux tags and requires BAM, CRAM or tagged FASTQ input (got {got})"
         );
     }
     if cfg.update_moves {
         anyhow::bail!(
-            "--update-moves rewrites the ONT move table and requires BAM or tagged FASTQ input \
-             (got {got})"
+            "--update-moves rewrites the ONT move table and requires BAM, CRAM or tagged FASTQ \
+             input (got {got})"
         );
     }
     Ok(())

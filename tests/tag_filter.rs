@@ -206,6 +206,6 @@ fn tag_filter_on_tagged_and_plain_fastq() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "--tag-filter reads aux tags and requires BAM or tagged FASTQ input",
+            "--tag-filter reads aux tags and requires BAM, CRAM or tagged FASTQ input",
         ));
 }

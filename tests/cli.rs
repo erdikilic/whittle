@@ -1010,8 +1010,8 @@ fn update_moves_requires_tagged_input() {
         .assert()
         .failure()
         .stderr(predicates::str::contains(
-            "--update-moves rewrites the ONT move table and requires BAM or tagged FASTQ input \
-             (got FASTQ without header tags)",
+            "--update-moves rewrites the ONT move table and requires BAM, CRAM or tagged FASTQ \
+             input (got FASTQ without header tags)",
         ));
 }
 

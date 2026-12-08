@@ -50,7 +50,7 @@ fn run_bam_parallel_matches_sequential_as_multiset() {
         &header,
         recs.iter().map(|r| Ok(raw_record(r))),
         &mut sinks1,
-        6,
+        OutputCodec::Bgzf(6),
         &mk(1),
         &Arc::new(Counters::default()),
     )
@@ -69,7 +69,7 @@ fn run_bam_parallel_matches_sequential_as_multiset() {
         &header,
         recs.iter().map(|r| Ok(raw_record(r))),
         &mut sinks8,
-        6,
+        OutputCodec::Bgzf(6),
         &mk(8),
         &Arc::new(Counters::default()),
     )
@@ -111,6 +111,7 @@ fn run_bam_parallel_surfaces_write_error_without_deadlock() {
     };
     let res = run_bam_parallel(
         recs.into_iter(),
+        BAM_BATCH,
         &cfg,
         &mut KeyedSinks::single(&mut sink),
         |_raw, _rec, _cfg, out: &mut Parts<()>| {
@@ -156,6 +157,7 @@ fn run_bam_parallel_surfaces_parse_error_instead_of_dropping_it() {
     let mut sink = NullSink;
     let res = run_bam_parallel(
         recs,
+        BAM_BATCH,
         &cfg,
         &mut KeyedSinks::single(&mut sink),
         |_raw, _rec, _cfg, out: &mut Parts<()>| {

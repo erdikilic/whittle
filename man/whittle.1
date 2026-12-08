@@ -17,7 +17,7 @@ Print help (see a summary with \*(Aq\-h\*(Aq)
 Print version information and exit
 .TP
 \fB\-i\fR, \fB\-\-input\fR \fI<PATH>\fR
-Input FASTQ\-family file, unaligned BAM, or directory; \- means stdin. Defaults to stdin
+Input FASTQ\-family file, unaligned BAM or CRAM, or directory; \- means stdin. Defaults to stdin
 .TP
 \fB\-o\fR, \fB\-\-output\fR \fI<PATH>\fR
 Output file, whose extension selects the format; \- means stdout. Defaults to stdout. Under \-\-targets, a path holding {target}, {group} or {barcode} is a template with one file per key
@@ -37,6 +37,8 @@ fastq\-gz: gzip\-compressed FASTQ
 fastq\-bgz: BGZF\-compressed FASTQ
 .IP \(bu 2
 bam: Unaligned BAM
+.IP \(bu 2
+cram: Unaligned CRAM
 .RE
 .TP
 \fB\-\-output\-format\fR \fI<FORMAT>\fR
@@ -54,6 +56,8 @@ fastq\-gz: gzip\-compressed FASTQ
 fastq\-bgz: BGZF\-compressed FASTQ
 .IP \(bu 2
 bam: Unaligned BAM
+.IP \(bu 2
+cram: Unaligned CRAM
 .RE
 .TP
 \fB\-t\fR, \fB\-\-threads\fR \fI<N>\fR
@@ -63,7 +67,7 @@ Worker threads that decode, trim and compress, at least 1; values above the CPU 
 Write records in input order when running with more than one thread. Without it, records are written as they finish, which is faster and uses less memory but is not reproducible between runs
 .TP
 \fB\-c\fR, \fB\-\-compression\-level\fR \fI<0\-9>\fR
-BGZF compression level (0\-9) for BAM, .bgz and .gz output. Lower levels are faster and produce larger files. Ignored for plain FASTQ. Defaults to 4 for .gz and 6 for .bgz and BAM
+BGZF compression level (0\-9) for BAM, .bgz and .gz output. Lower levels are faster and produce larger files. Ignored for plain FASTQ and CRAM. Defaults to 4 for .gz and 6 for .bgz and BAM
 .TP
 \fB\-\-summary\-json\fR \fI<PATH>\fR
 Write a machine\-readable JSON run summary (counters plus the resolved settings) to this path. Written even under \-\-quiet
@@ -73,13 +77,13 @@ Write every input read or trimmed segment that does not reach the output to this
 .SH TAGS
 .TP
 \fB\-\-fastq\-tags\fR \fI<all|none|TAGS>\fR [default: all]
-Aux tags written into FASTQ headers on BAM or tagged FASTQ input: all, none, or a list such as MM,ML,RG
+Aux tags written into FASTQ headers on BAM, CRAM or tagged FASTQ input: all, none, or a list such as MM,ML,RG
 .TP
 \fB\-\-update\-moves\fR
-Keep the ONT move table consistent through trimming (slice mv, update ts, ns, sp, pi and the poly\-A tags) for signal\-aware tools such as Remora and Clair3 v2, instead of dropping them. BAM or tagged FASTQ input; the DNA or RNA basecall model comes from the read\-group description or a dorado read\-group id in RG
+Keep the ONT move table consistent through trimming (slice mv, update ts, ns, sp, pi and the poly\-A tags) for signal\-aware tools such as Remora and Clair3 v2, instead of dropping them. BAM, CRAM or tagged FASTQ input; the DNA or RNA basecall model comes from the read\-group description or a dorado read\-group id in RG
 .TP
 \fB\-\-remove\-tag\fR \fI<TAGS>\fR
-Remove aux tags from every output record. Comma\-separated and repeatable; an item is a two\-character tag or a group: kinetics (ip pw fi fp ri rp sa sm sx), mods (MM ML MN), moves (mv ts ns sp pi). BAM or tagged FASTQ input
+Remove aux tags from every output record. Comma\-separated and repeatable; an item is a two\-character tag or a group: kinetics (ip pw fi fp ri rp sa sm sx), mods (MM ML MN), moves (mv ts ns sp pi). BAM, CRAM or tagged FASTQ input
 .SH LOGGING
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR
@@ -111,7 +115,7 @@ Minimum post\-trim GC fraction (0 to 1; 0.4 means 40%)
 Maximum post\-trim GC fraction (0 to 1; 0.4 means 40%)
 .TP
 \fB\-\-tag\-filter\fR \fI<EXPR>\fR
-Keep only reads whose aux tags satisfy EXPR, a samtools\-style expression over [tag] values, for example \*(Aq[er]!="unblock_mux_change"\*(Aq or \*(Aq[qs]>=10 && [dx]==1\*(Aq. Repeatable; every expression must hold. Applied before adapter discovery and trimming. BAM or tagged FASTQ input
+Keep only reads whose aux tags satisfy EXPR, a samtools\-style expression over [tag] values, for example \*(Aq[er]!="unblock_mux_change"\*(Aq or \*(Aq[qs]>=10 && [dx]==1\*(Aq. Repeatable; every expression must hold. Applied before adapter discovery and trimming. BAM, CRAM or tagged FASTQ input
 .TP
 \fB\-m\fR, \fB\-\-quality\-mode\fR \fI<MODE>\fR [default: mean]
 Quality calculation of the mean\-quality filter, \-\-min\-quality and \-\-max\-quality, on each output segment. \-\-quality\-trim and \-\-max\-expected\-errors use per\-base qualities and are unaffected; a recomputed dorado qs tag is always the error\-probability mean
@@ -244,6 +248,7 @@ Examples:
   whittle \-i 16s.fastq.gz \-o trimmed.fastq.gz \-\-adapter\-preset mab114
   samtools fastq \-T MM,ML,MN reads.bam | whittle \-o trimmed.fastq.gz \-H 10 \-T 10
   whittle \-i reads.bam \-o reads.fastq.gz \-\-quiet \-\-summary\-json qc.json
+  whittle \-i reads.cram \-o trimmed.cram \-\-adapter\-preset lsk114 \-l 500
 .SH VERSION
 1.1.0
 .SH AUTHORS

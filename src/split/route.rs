@@ -109,7 +109,7 @@ impl Template {
         if crate::io::from_extension(path).is_none() {
             anyhow::bail!(
                 "-o {raw}: an output template needs a known extension (.fastq, .fq, .fastq.gz, \
-                 .fq.gz, .fastq.bgz or .bam) to fix the output format"
+                 .fq.gz, .fastq.bgz, .bam or .cram) to fix the output format"
             );
         }
         let key = if target {

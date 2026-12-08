@@ -36,7 +36,7 @@ pub(crate) fn output_banner_line(
         io::Format::Bam | io::Format::FastqGz | io::Format::FastqBgzf => {
             line.push_str(&format!(" (bgzf level {level})"));
         },
-        io::Format::Fastq => {},
+        io::Format::Fastq | io::Format::Cram => {},
     }
     line
 }

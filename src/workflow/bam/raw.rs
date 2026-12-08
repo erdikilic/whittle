@@ -301,13 +301,15 @@ pub(super) fn run_raw_bam_full_window_parallel(
     header: &sam::Header,
     records: impl Iterator<Item = anyhow::Result<bam::Record>> + Send,
     sink: &mut BamSink,
-    level: u8,
+    codec: OutputCodec,
     cfg: &Config,
     counters: &Arc<Counters>,
 ) -> anyhow::Result<Stats> {
-    run_parallel(
+    let policy = batch_policy(codec);
+    let pool = super::super::BufferPool::new(super::super::render_pool_size(cfg) + 1);
+    super::super::run_parallel_reusing(
         records,
-        BAM_BATCH,
+        policy,
         |record: &bam::Record| record.sequence().len(),
         cfg,
         &mut KeyedSinks::single(sink),
@@ -318,8 +320,10 @@ pub(super) fn run_raw_bam_full_window_parallel(
                 .extend(process_raw_full_window(record, cfg, counters)?);
             Ok(())
         },
-        |records| pack_bam_blocks(header, level, records),
+        |records| pack_bam_blocks(header, codec, records, pool.take()),
         |sink, _key, blocks: &Vec<u8>| sink.write_blocks(blocks),
         counters,
+        Vec::new,
+        |blocks| pool.put(blocks),
     )
 }

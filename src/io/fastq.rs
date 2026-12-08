@@ -848,7 +848,9 @@ pub(crate) fn writer_with_capacity(
             Ok(FastqOut::Bgzf(crate::io::bgzf::Writer::new(base, level)))
         },
         crate::io::Format::Fastq => Ok(FastqOut::Plain(base)),
-        crate::io::Format::Bam => unreachable!("BAM output is written by `io::bam::writer`"),
+        crate::io::Format::Bam | crate::io::Format::Cram => {
+            unreachable!("BAM and CRAM output is written by `io::bam`")
+        },
     }
 }
 

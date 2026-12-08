@@ -8,17 +8,32 @@ every option, format selection, directory input, the summary file, and logging.
 `-i`/`--input` names the input and `-o`/`--output` the output. Either flag may
 be omitted or given as `-` for the standard stream. The format comes from the
 file extension, from the first bytes of a stream, or from `--input-format` and
-`--output-format` (`fastq`, `fastq-gz`, `fastq-bgz`, `bam`).
+`--output-format` (`fastq`, `fastq-gz`, `fastq-bgz`, `bam`, `cram`).
 
 Without an output extension or `--output-format`, the output format is the input
 format, except that compressed FASTQ input yields plain FASTQ. Compressed output
 is produced only when requested by a `.gz`/`.bgz` extension or the format flag.
-FASTQ-to-BAM is not supported: a FASTQ read carries no header from which to
-build a BAM record. BGZF streams are recognized by their decompressed payload,
+FASTQ-to-BAM and FASTQ-to-CRAM are not supported: a FASTQ read carries no
+header from which to build a record. BGZF streams are recognized by their decompressed payload,
 so BAM and FASTQ.bgz on stdin need no format flag. A gzip stream that opens
 with a BGZF block is read as BGZF, block-parallel; `--input-format fastq-gz`
 reads it as plain gzip on one inflate thread instead, which also decodes a
 stream joined from BGZF and plain gzip files (`cat a.fastq.bgz b.fastq.gz`).
+
+### CRAM
+
+Unaligned CRAM is read and written in every pairing BAM supports: CRAM to
+CRAM, BAM or FASTQ, and BAM to CRAM. A `.cram` path, the `CRAM` magic of a
+stream, or `cram` as the format flag selects it. Records are stored without
+reference compression, so no reference file is needed. Output is CRAM 3.0 with
+rANS 4x8 for quality scores, bases and tag values, which every htslib release
+reads; `-c` does not apply. Containers are decoded and encoded on the worker
+pool.
+
+Two fields differ from a BAM of the same records, as they do under samtools: an
+unmapped record has no stored mapping quality and reads back with MAPQ 0, and
+`RG` is stored as its own data series, so it follows the other tags. Aligned
+CRAM is refused, as aligned BAM is.
 
 When a downstream reader closes the pipe (`whittle ... | head`), whittle stops
 writing and exits 0.
@@ -43,7 +58,8 @@ tab-delimited text is not in this form is copied verbatim.
 `-t`/`--threads` sets the worker count (default: every detected CPU) and bounds
 the threads that do work. Trimming, record serialization, and output
 compression run on a pool; BGZF input (BAM and FASTQ.bgz) is decompressed by one
-quarter of the workers, at least one, and the pool takes the rest. Plain gzip
+quarter of the workers and CRAM input by half, at least one, and the pool takes
+the rest. Plain gzip
 input is a single DEFLATE stream and is decompressed by one of the workers on
 its own thread, ahead of the parser, so a gzip FASTQ run stops gaining from
 more workers once that thread is saturated; BGZF
@@ -58,7 +74,7 @@ read-ahead until it is written.
 
 `-i` accepts a directory. Every read file directly inside it is merged into one
 output in natural filename order (digit runs compared numerically). The files
-must share one format family (all FASTQ or all BAM); hidden files and
+must share one format family (all FASTQ, or all BAM and CRAM); hidden files and
 subdirectories are ignored; a mixed or empty directory is an error. An output
 path that names an existing read file in the input directory is rejected,
 since a previous output cannot be told apart from an input. A new output path
@@ -66,7 +82,7 @@ there is written, and the file it creates is then a read file of the
 directory: a rerun with the same `-o` is rejected, and any other run over the
 directory merges it as an input.
 
-BAM output requires identical read-group definitions across input headers.
+BAM and CRAM output require identical read-group definitions across input headers.
 Conflicting definitions or different read-group sets fail the run. Only the
 first header is written; FASTQ output does not require matching read groups.
 
@@ -82,9 +98,9 @@ whittle -i fastq_pass/barcode03/ -o barcode03.trimmed.fastq.gz --quality-trim en
 | `--version` | Print the version and exit |
 | `-i, --input <PATH>` | Input file or directory (omit, or pass `-`, for stdin) |
 | `-o, --output <PATH>` | Output file (omit, or pass `-`, for stdout); under `--targets`, a path holding `{target}`, `{group}` or `{barcode}` is a template with one file per key |
-| `--input-format`, `--output-format <FORMAT>` | Force a format instead of detecting it: `fastq`, `fastq-gz`, `fastq-bgz`, `bam` |
-| `--fastq-tags <all\|none\|TAGS>` | Aux tags written into FASTQ headers on BAM or tagged FASTQ input (default `all`) |
-| `-c, --compression-level <0-9>` | BGZF level for `.gz`, `.bgz` and BAM output (default 4 for `.gz`, 6 for `.bgz` and BAM); ignored for plain FASTQ |
+| `--input-format`, `--output-format <FORMAT>` | Force a format instead of detecting it: `fastq`, `fastq-gz`, `fastq-bgz`, `bam`, `cram` |
+| `--fastq-tags <all\|none\|TAGS>` | Aux tags written into FASTQ headers on BAM, CRAM or tagged FASTQ input (default `all`) |
+| `-c, --compression-level <0-9>` | BGZF level for `.gz`, `.bgz` and BAM output (default 4 for `.gz`, 6 for `.bgz` and BAM); ignored for plain FASTQ and CRAM |
 | `--summary-json <PATH>` | Write a machine-readable run summary to PATH; ignored under `--adapter-discover-only` |
 | `--rejected-output <PATH>` | Write every input read or trimmed segment that does not reach the output to PATH, in the output's format family, with a `wr:Z` tag naming the reason |
 | `-t, --threads <N>` | Worker threads, at least 1 (default: all detected CPUs, clamped to that maximum) |
@@ -96,14 +112,14 @@ whittle -i fastq_pass/barcode03/ -o barcode03.trimmed.fastq.gz --quality-trim en
 | `--max-expected-errors <ERRORS>` | Maximum expected errors per output segment, the sum of its per-base error probabilities; a finite value of at least 0 |
 | `-g, --min-gc <FRACTION>`, `-G, --max-gc <FRACTION>` | GC-fraction bounds (0 to 1; `0.4` means 40%) |
 | `-m, --quality-mode <MODE>` | Quality calculation of the mean-quality filter, `--min-quality`/`--max-quality`, only: `mean` (mean error probability as a Phred score, the default), `phred-mean` (arithmetic mean of the Phred scores), `median` |
-| `--tag-filter <EXPR>` | Keep only reads whose aux tags satisfy EXPR (samtools `-e` syntax over `[tag]` values); repeatable, every expression must hold; applied before adapter discovery and trimming (BAM or tagged FASTQ input) |
+| `--tag-filter <EXPR>` | Keep only reads whose aux tags satisfy EXPR (samtools `-e` syntax over `[tag]` values); repeatable, every expression must hold; applied before adapter discovery and trimming (BAM, CRAM or tagged FASTQ input) |
 | `-H, --trim-front <BASES>`, `-T, --trim-tail <BASES>` | Fixed crop from each adapter-derived segment after barcode restriction and before quality processing; applied once |
 | `--quality-trim <METHOD>` | Quality trimming of each adapter-derived segment: `ends`, `best-segment`, `segments` or `runs` ([below](#quality-filtering-and-trimming)); requires `--quality-cutoff` |
 | `--quality-cutoff <PHRED>` | Phred cutoff of `--quality-trim`; required with it and rejected without it |
 | `--min-low-quality-run <BASES>` | Consecutive bases below the cutoff that split a read under `--quality-trim runs`; shorter runs stay inside their piece (default 1) |
 | `--quality-end-cutoff <PHRED>` | Trim the ends of every piece of `--quality-trim segments` or `runs` up to the first base at or above PHRED (default `--quality-cutoff`) |
-| `--update-moves` | Rewrite ONT signal tags through trimming instead of removing them, on BAM and FASTQ output (BAM or tagged FASTQ input; requires a DNA or RNA model in the read-group description or a dorado read-group id in `RG`) |
-| `--remove-tag <TAGS>` | Remove aux tags from every output record; comma-separated and repeatable; an item is a two-character tag or a group: `kinetics` (`ip pw fi fp ri rp sa sm sx`), `mods` (`MM ML MN`), `moves` (`mv ts ns sp pi`) (BAM or tagged FASTQ input) |
+| `--update-moves` | Rewrite ONT signal tags through trimming instead of removing them, on BAM, CRAM and FASTQ output (BAM, CRAM or tagged FASTQ input; requires a DNA or RNA model in the read-group description or a dorado read-group id in `RG`) |
+| `--remove-tag <TAGS>` | Remove aux tags from every output record; comma-separated and repeatable; an item is a two-character tag or a group: `kinetics` (`ip pw fi fp ri rp sa sm sx`), `mods` (`MM ML MN`), `moves` (`mv ts ns sp pi`) (BAM, CRAM or tagged FASTQ input) |
 | `-a, --adapter-fasta <FILE>` | Adapter and primer FASTA (IUPAC codes accepted; `primer` or `barcode` in a header description restricts the entry to the read ends); enables adapter trimming |
 | `--adapter-preset <KITS>` | Built-in kit presets, comma-separated: `lsk114`, `rad114` (`ulk114`), `rbk114`, `nbd114`, `pcb114` (`pcs114`), `rpb114`, `mab114`, `rna004`, `pacbio`, `ont`, `all`; enables adapter trimming |
 | `--adapter-error-rate <FRACTION>` | End-match tolerance as a fraction of adapter length (default 0.2); requires an adapter source |
@@ -286,8 +302,8 @@ short options are `-H` and `-T`. Other parameters use the names listed above.
 `--tag-filter <EXPR>` keeps only the reads whose aux tags satisfy an expression
 and drops the rest before anything else happens: a rejected read is not
 sampled for adapter discovery, not trimmed and not written. The flag is
-repeatable and every expression must hold. It reads tags, so it requires BAM
-or tagged FASTQ input.
+repeatable and every expression must hold. It reads tags, so it requires BAM,
+CRAM or tagged FASTQ input.
 
 The syntax is the aux-tag subset of `samtools view -e`: `[tag]` names a tag,
 the comparisons are `==`, `!=`, `<`, `<=`, `>`, `>=`, the connectives are `!`,
@@ -411,7 +427,7 @@ records back without decoding them; with tag removal each record is rebuilt
 instead, which costs the decode and changes nothing else. On BAM-to-FASTQ the
 removal applies to the header tags selected by `--fastq-tags`.
 
-The flag requires BAM or tagged FASTQ input. Tag removal is a complete run on its own:
+The flag requires BAM, CRAM or tagged FASTQ input. Tag removal is a complete run on its own:
 `whittle -i in.bam -o out.bam --remove-tag kinetics` with no trimming options is
 valid. The resolved set, with groups expanded, is recorded under
 `params.remove_tags` in the summary JSON.
@@ -426,9 +442,9 @@ rewritten tags). Each record carries a `wr:Z` tag with one of `tag_filter`,
 `trimmed_to_nothing`, `too_short`, `too_long`, `low_quality`, `high_quality`,
 `expected_errors` or `gc`. In FASTQ output the tag is a header field, as for tagged FASTQ.
 
-The file takes the output's format family, BAM for BAM output and FASTQ for
-FASTQ output, with compression from its own extension (`.bam`, `.fastq`,
-`.fastq.gz`, `.fastq.bgz`) at that format's default level unless `-c` sets
+The file takes the output's format family, BAM or CRAM for BAM and CRAM output
+and FASTQ for FASTQ output, with the format from its own extension (`.bam`,
+`.cram`, `.fastq`, `.fastq.gz`, `.fastq.bgz`) at that format's default level unless `-c` sets
 one, and is written by one extra thread. Under `-t > 1` its records are in
 completion order, with or without `--preserve-order`, and a BAM rejected file
 is marked `SO:unsorted`. Counts in the summary are unchanged by the flag.
@@ -688,7 +704,7 @@ changing which one names the key. Under `{group}`, ambiguity is judged
 across groups only. `unassigned` and `ambiguous` calls substitute those
 words for the key placeholder: `out/{barcode}.{target}.bam` gives
 `out/BC03.unassigned.bam`. `{barcode}` takes the record's `BC:Z` barcode
-call (BAM or tagged FASTQ input), or `unclassified` when the record carries
+call (BAM, CRAM or tagged FASTQ input), or `unclassified` when the record carries
 none; plain FASTQ carries no barcode call, so every record takes
 `unclassified`.
 
