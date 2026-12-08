@@ -314,6 +314,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -984,17 +993,17 @@ dependencies = [
 
 [[package]]
 name = "noodles-bam"
-version = "0.99.0"
+version = "0.100.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc8a7152ad9db858b2be790ce419643e7c8824125ba4d549960a88e1cd6144f1"
+checksum = "db971abfc99705a280a3e8566c453bf624c8a9c7e67f68b2cc0a2c67adc2bccd"
 dependencies = [
  "bstr",
  "indexmap",
  "memchr",
- "noodles-bgzf",
+ "noodles-bgzf 0.54.0",
  "noodles-core",
- "noodles-csi",
- "noodles-sam",
+ "noodles-csi 0.64.0",
+ "noodles-sam 0.95.0",
 ]
 
 [[package]]
@@ -1006,6 +1015,19 @@ dependencies = [
  "bytes",
  "crossbeam-channel",
  "libdeflater",
+ "rayon",
+ "zlib-rs",
+]
+
+[[package]]
+name = "noodles-bgzf"
+version = "0.54.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7db3607b7eae53a5b5daf67bbcf8171b08869cff1d884bf486a11b0dc0bfa9bd"
+dependencies = [
+ "bytes",
+ "crc32fast",
+ "crossbeam-channel",
  "rayon",
  "zlib-rs",
 ]
@@ -1028,7 +1050,20 @@ dependencies = [
  "bit-vec",
  "bstr",
  "indexmap",
- "noodles-bgzf",
+ "noodles-bgzf 0.53.0",
+ "noodles-core",
+]
+
+[[package]]
+name = "noodles-csi"
+version = "0.64.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6129f02066db9e040dfb87ebda0ccb5eef3d9f56ba3e54de87045061c695b8b"
+dependencies = [
+ "bit-vec",
+ "bstr",
+ "indexmap",
+ "noodles-bgzf 0.54.0",
  "noodles-core",
 ]
 
@@ -1043,9 +1078,25 @@ dependencies = [
  "indexmap",
  "lexical-core",
  "memchr",
- "noodles-bgzf",
+ "noodles-bgzf 0.53.0",
  "noodles-core",
- "noodles-csi",
+ "noodles-csi 0.63.0",
+]
+
+[[package]]
+name = "noodles-sam"
+version = "0.95.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35e1ba513b621040cae026074e3d13183cd864c4c21872e9e107d0daf39a0d8c"
+dependencies = [
+ "bitflags",
+ "bstr",
+ "indexmap",
+ "lexical-core",
+ "memchr",
+ "noodles-bgzf 0.54.0",
+ "noodles-core",
+ "noodles-csi 0.64.0",
 ]
 
 [[package]]
@@ -1768,8 +1819,8 @@ dependencies = [
  "libdeflater",
  "mimalloc",
  "noodles-bam",
- "noodles-bgzf",
- "noodles-sam",
+ "noodles-bgzf 0.53.0",
+ "noodles-sam 0.94.0",
  "paraseq",
  "predicates",
  "rayon",
