@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-08
+
 ### Added
 - CRAM input and output. Unaligned CRAM is read and written in every pairing
   BAM supports: CRAM to CRAM, BAM or FASTQ, and BAM to CRAM, from a `.cram`
@@ -946,7 +948,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Folder-merge mode, parallel processing with a workload-aware thread budget,
   and a progress/summary UI.
 
-[Unreleased]: https://github.com/erdikilic/whittle/compare/1.1.0...HEAD
+[Unreleased]: https://github.com/erdikilic/whittle/compare/1.2.0...HEAD
+[1.2.0]: https://github.com/erdikilic/whittle/compare/1.1.0...1.2.0
 [1.1.0]: https://github.com/erdikilic/whittle/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/erdikilic/whittle/compare/0.2.0...1.0.0
 [0.2.0]: https://github.com/erdikilic/whittle/compare/0.1.1...0.2.0
