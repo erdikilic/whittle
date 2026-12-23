@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::catalog::{CATALOG, Entry};
+use super::catalog::{CATALOG, Entry, MARKER_PRIMERS};
 use super::{Adapter, Role};
 
 /// A sequencing kit family the catalog knows. Each variant selects the catalog
@@ -174,9 +174,27 @@ pub fn preset(kits: &[Kit]) -> Vec<Adapter> {
     build(&entries)
 }
 
-/// Returns the Oxford Nanopore catalog, deduplicated.
+/// Returns the adapter set that `spec`, a preset list as `parse_presets` reads
+/// it, names; empty when it names nothing.
+///
+/// The 16S and ITS primers of the amplicon kit belong to the token `mab114`
+/// alone: the unions `ont` and `all` hold every other sequence of that kit.
+/// The primer sites lie inside an rRNA operon, so a set that is not chosen for
+/// an amplicon library neither trims nor splits at them.
+pub fn preset_list(spec: &str) -> Result<Vec<Adapter>, UnknownPreset> {
+    let mut adapters = preset(&parse_presets(spec)?);
+    let kit_named = spec
+        .split(',')
+        .any(|token| token.trim().eq_ignore_ascii_case("mab114"));
+    if !kit_named {
+        adapters.retain(|entry| !MARKER_PRIMERS.contains(&entry.seq.as_slice()));
+    }
+    Ok(adapters)
+}
+
+/// Returns the adapter set of the `ont` preset.
 pub fn preset_ont() -> Vec<Adapter> {
-    preset(Kit::ONT)
+    preset_list("ont").expect("ont is a preset token")
 }
 
 #[cfg(test)]
@@ -424,9 +442,41 @@ mod tests {
         assert_eq!(all.iter().filter(|a| a.name.starts_with("BC")).count(), 96);
         assert_eq!(all.iter().filter(|a| a.name.starts_with("TP")).count(), 24);
         assert_eq!(CATALOG.len(), all.len(), "Catalog sequences are unique");
-        let ont = preset_ont();
+        let ont = preset(Kit::ONT);
         assert!(ont.iter().all(|a| a.name != "SMRTbell"));
         assert_eq!(ont.len(), all.len() - 2);
+    }
+
+    /// The unions hold every catalog entry of their kits except the twelve
+    /// marker-gene primers of the amplicon kit. A list that names `mab114`
+    /// holds them, in any case and position, and every other token, `pacbio`
+    /// included, selects its kit unchanged and holds none.
+    #[test]
+    fn marker_primers_belong_to_the_mab114_token() {
+        let marker = |entry: &Adapter| MARKER_PRIMERS.contains(&entry.seq.as_slice());
+        for (token, kits) in [("ont", Kit::ONT), ("all", Kit::ALL)] {
+            let (primers, others): (Vec<Adapter>, Vec<Adapter>) =
+                preset(kits).into_iter().partition(marker);
+            assert_eq!(primers.len(), 12, "{token}");
+            assert_eq!(preset_list(token).unwrap(), others, "{token}");
+        }
+        for (list, kits) in [
+            ("mab114", &[Kit::Mab114][..]),
+            ("mab114,lsk114", &[Kit::Lsk114, Kit::Mab114]),
+            ("ont, MAB114", Kit::ONT),
+            ("mab114,all", Kit::ALL),
+        ] {
+            assert_eq!(preset_list(list).unwrap(), preset(kits), "{list}");
+        }
+        for (token, kits) in PRESET_TOKENS {
+            if !["mab114", "ont", "all"].contains(token) {
+                let adapters = preset_list(token).unwrap();
+                assert_eq!(adapters, preset(kits), "{token}");
+                assert!(!adapters.iter().any(marker), "{token}");
+            }
+        }
+        assert!(preset_list("none").unwrap().is_empty());
+        assert!(preset_list("lsk114,16s").is_err());
     }
 
     /// Preset lists parse case-insensitively, expand aliases and unions, and

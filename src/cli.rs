@@ -263,7 +263,9 @@ struct Cli {
     adapter_fasta: Option<PathBuf>,
     /// Built-in kit presets, comma-separated: lsk114, rad114 (ulk114), rbk114,
     /// nbd114, pcb114 (pcs114), rpb114, mab114, rna004, pacbio, ont (every
-    /// ONT kit), all. Enables adapter trimming. Defaults to none.
+    /// ONT kit), all. Only mab114 holds the 16S and ITS primers: ont and all
+    /// leave them on the reads, and mab114 or --adapter-fasta trims them.
+    /// Enables adapter trimming. Defaults to none.
     #[arg(long, value_name = "KITS", help_heading = "Adapter trimming")]
     adapter_preset: Option<String>,
     /// End-match tolerance as a fraction of adapter length. Interior tolerance
@@ -680,8 +682,11 @@ fn resolve_adapters(
     // the built-in catalog itself. Discover-only mode exits before any
     // trimming.
     let mut adapter_seqs: Vec<crate::adapter::Adapter> = Vec::new();
-    if let Some(kits) = preset_kits(c)? {
-        adapter_seqs.extend(crate::adapter::preset::preset(&kits));
+    if let Some(spec) = &c.adapter_preset {
+        adapter_seqs.extend(
+            crate::adapter::preset::preset_list(spec)
+                .map_err(|e| anyhow::anyhow!("--adapter-preset: {e}"))?,
+        );
     }
     if let Some(path) = &c.adapter_fasta {
         let from_fasta = read_adapter_fasta(path, advisories)?;
@@ -837,17 +842,6 @@ fn resolve_split(
         sources,
         template,
     }))
-}
-
-/// Parses `--adapter-preset` into the kits it names, or `None` when it is
-/// absent or names nothing.
-fn preset_kits(c: &Cli) -> anyhow::Result<Option<Vec<crate::adapter::preset::Kit>>> {
-    let Some(spec) = &c.adapter_preset else {
-        return Ok(None);
-    };
-    let kits = crate::adapter::preset::parse_presets(spec)
-        .map_err(|e| anyhow::anyhow!("--adapter-preset: {e}"))?;
-    Ok((!kits.is_empty()).then_some(kits))
 }
 
 /// Rejects an explicit adapter tuning flag given without an adapter source.

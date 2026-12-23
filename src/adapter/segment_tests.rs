@@ -3418,7 +3418,7 @@ fn batch_comparison_reads(cfg: &AdapterConfig, random: usize) -> Vec<Vec<u8>> {
 
 /// The tiled search of a singleton batch reports, for every adapter it
 /// holds, the hits and sites of the one-by-one search in the same order:
-/// under the `all` and `ont` presets, in an amplicon library, over whole
+/// with every kit and with the ONT kits, in an amplicon library, over whole
 /// reads and over spans of every length, on the reads of
 /// `batch_comparison_reads`.
 #[test]

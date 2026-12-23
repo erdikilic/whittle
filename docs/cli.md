@@ -121,7 +121,7 @@ whittle -i fastq_pass/barcode03/ -o barcode03.trimmed.fastq.gz --quality-trim en
 | `--update-moves` | Rewrite ONT signal tags through trimming instead of removing them, on BAM, CRAM and FASTQ output (BAM, CRAM or tagged FASTQ input; requires a DNA or RNA model in the read-group description or a dorado read-group id in `RG`) |
 | `--remove-tag <TAGS>` | Remove aux tags from every output record; comma-separated and repeatable; an item is a two-character tag or a group: `kinetics` (`ip pw fi fp ri rp sa sm sx`), `mods` (`MM ML MN`), `moves` (`mv ts ns sp pi`) (BAM, CRAM or tagged FASTQ input) |
 | `-a, --adapter-fasta <FILE>` | Adapter and primer FASTA (IUPAC codes accepted; `primer` or `barcode` in a header description restricts the entry to the read ends); enables adapter trimming |
-| `--adapter-preset <KITS>` | Built-in kit presets, comma-separated: `lsk114`, `rad114` (`ulk114`), `rbk114`, `nbd114`, `pcb114` (`pcs114`), `rpb114`, `mab114`, `rna004`, `pacbio`, `ont`, `all`; enables adapter trimming |
+| `--adapter-preset <KITS>` | Built-in kit presets, comma-separated: `lsk114`, `rad114` (`ulk114`), `rbk114`, `nbd114`, `pcb114` (`pcs114`), `rpb114`, `mab114`, `rna004`, `pacbio`, `ont`, `all`; only `mab114` holds the 16S and ITS primers, so `ont` and `all` leave them on the reads, and `mab114` or `--adapter-fasta` trims them; enables adapter trimming |
 | `--adapter-error-rate <FRACTION>` | End-match tolerance as a fraction of adapter length (default 0.2); requires an adapter source |
 | `--adapter-end-search <BASES>` | Bases at each read end searched for a terminal adapter (default 150); requires an adapter source |
 | `--adapter-ends-only` | Trim adapters at ends only; disable interior adapter splitting independently of quality splitting |

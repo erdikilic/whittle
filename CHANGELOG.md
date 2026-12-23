@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The `ont` and `all` adapter presets hold no 16S or ITS primers. They neither
+  trim these primers at the read ends nor split reads at their sites, which lie
+  inside every read through an rRNA operon. The primers belong to `mab114`:
+  naming it, alone or in a list such as `ont,mab114`, or giving the primers
+  with `--adapter-fasta` trims them.
+
 ## [1.2.0] - 2026-12-08
 
 ### Added

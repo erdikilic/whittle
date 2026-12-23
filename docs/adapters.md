@@ -36,8 +36,8 @@ exceptions:
   junction split it.
 - The universal marker-gene primers (see
   [Marker-gene primers](#marker-gene-primers)) split only beside the rest of
-  a junction stack in a selection that includes a genomic kit, since their
-  sites lie inside every genomic read through an rRNA
+  a junction stack in a selection that joins `mab114` to a genomic kit, since
+  their sites lie inside every genomic read through an rRNA
   operon: another excision within 11 bases, or the other end's primer within
   the end zone, across the barcodes between them. A preset made only of
   amplicon kits (`mab114`) promotes them to adapters, which split alone.
@@ -187,10 +187,13 @@ the actual sample size is reported, and all sampled reads are processed.
 ### Amplicon libraries
 
 When the set trimmed against holds a marker-gene primer in the primer role
-(a preset that joins `mab114` to a genomic kit such as `mab114,lsk114`, `ont`
-or `all`, a FASTA primer, or a discovered primer), the sample that presence
+(a preset that joins `mab114` to a genomic kit such as `mab114,lsk114` or
+`ont,mab114`, a FASTA primer, or a discovered primer), the sample that presence
 detection or discovery reads also decides whether the library is an amplicon
-library. At most 4000 reads spread evenly over the sample are examined.
+library. At most 4000 reads spread evenly over the sample are examined. The
+presets `ont` and `all` hold no marker-gene primer: they leave the 16S and ITS
+primers on the reads and never split at one. `mab114`, alone or in a list, or
+a FASTA of the library's own primers trims them.
 
 Every molecule of an amplicon library starts with one of its primers, so a
 read keeps one at its 5' end unless it is a fragment, and the reads share the
@@ -237,6 +240,11 @@ primer is present. Primers outside the catalog split alone at a whole
 interior hit in every library, within the interior chance bound, as the
 other roles do. Outside an amplicon library the partner requirement above
 stays, and `--adapter-discover-only` is unaffected.
+
+An amplicon that spans several of these sites, such as one of the whole rRNA
+operon, does hold them inside, and `mab114` splits it there. Such a library is
+trimmed with the preset of its barcoding or ligation kit, or `ont`, and a FASTA
+of its own primer pair.
 
 ## Adapter discovery
 
@@ -542,8 +550,12 @@ a comma-separated list of tokens:
 | `mab114` | Microbial amplicon barcoding kit V14 | Ligation adapter, whose top strand the rapid adapter shares, the kit's seven 16S and five ITS primers, MAB flanks, 24 barcodes |
 | `rna004` | Direct RNA sequencing kit | RNA adapter |
 | `pacbio` | PacBio SMRTbell | SMRTbell adapter, C2 sequencing primer |
-| `ont` | Every ONT kit above | |
-| `all` | Every kit | |
+| `ont` | Every ONT kit above | The sequences of these kits, without the 16S and ITS primers of `mab114` |
+| `all` | Every kit | The whole catalog, without the 16S and ITS primers of `mab114` |
+
+The 16S and ITS primers belong to the token `mab114` alone, so `ont` and `all`
+leave them on the reads. `ont,mab114` adds them to the union, and a FASTA adds
+the primers of any other library.
 
 The catalog is assembled from vendor-published sources: dorado's
 `adapter_primer_kits.cpp` and `barcode_kits.cpp`, Porechop's `adapters.py`,

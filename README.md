@@ -82,7 +82,7 @@ whittle -i reads.bam -o trimmed.bam --adapter-preset lsk114 -l 500
 whittle -i reads.fastq.gz -o trimmed.fastq.gz --adapter-preset nbd114 -t 16
 ```
 
-Trim amplicon primers with the `mab114` preset (the kit's seven 16S and five ITS primers) or a custom FASTA. IUPAC codes are accepted; `primer` or `barcode` in a header sets the entry's role.
+Trim amplicon primers with the `mab114` preset (the kit's seven 16S and five ITS primers) or a custom FASTA. IUPAC codes are accepted; `primer` or `barcode` in a header sets the entry's role. The presets `ont` and `all` leave 16S and ITS primers on the reads.
 
 ```bash
 whittle -i 16s.fastq.gz -o trimmed.fastq.gz --adapter-preset mab114
